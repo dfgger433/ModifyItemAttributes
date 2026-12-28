@@ -1,0 +1,178 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using CUCoreLib.Registries;
+using Newtonsoft.Json;
+
+namespace ModifyItemAttributes;
+
+internal sealed class MaterialRow
+{
+    public string ItemId, QualityId, IgnoredId;
+    public float? QualityAmount;
+    public float MinimumCondition;
+    public bool IsLiquid, DestroyItem, NoMaxCondition;
+
+    internal static MaterialRow Capture(RecipeItem item) => new()
+    {
+        ItemId = item.specific ? item.specificId : null,
+        QualityId = item.specific ? null : item.quality?.id,
+        QualityAmount = item.specific ? null : item.quality?.amount,
+        MinimumCondition = item.minimumCondition, IsLiquid = item.isLiquid,
+        DestroyItem = item.destroyItem, NoMaxCondition = item.noMaxCondition,
+        IgnoredId = string.IsNullOrEmpty(item.ignoredId) ? null : item.ignoredId
+    };
+
+    internal RecipeItem Build(int index, Func<string, bool, bool> exists, Func<string, bool> qualityExists)
+    {
+        var label = "材料 " + (index + 1) + "：";
+        var specific = !string.IsNullOrWhiteSpace(ItemId);
+        Check.Require(specific != !string.IsNullOrWhiteSpace(QualityId), label + "请填写物品 ID 或特性 ID，二选一。");
+        Check.Range(MinimumCondition, label + "用量", 0, IsLiquid ? 10000000 : 1);
+        if (specific) Check.Require(exists(ItemId, IsLiquid), label + "找不到 " + ItemId);
+        else
+        {
+            Check.Require(qualityExists(QualityId), label + "未知特性 " + QualityId);
+            Check.Require(QualityAmount > 0, label + "特性用量必须大于 0。");
+            Check.Range(QualityAmount, label + "特性用量");
+        }
+        return new RecipeItem(MinimumCondition)
+        {
+            specific = specific, specificId = specific ? ItemId : null, isLiquid = IsLiquid,
+            quality = specific ? null : new CraftingQuality(QualityId, QualityAmount.Value),
+            destroyItem = DestroyItem, noMaxCondition = NoMaxCondition, ignoredId = IgnoredId ?? ""
+        };
+    }
+}
+
+internal sealed class RecipeRow
+{
+    public string Mod, ModId, ResultId, Category;
+    public bool IsLiquid, DontDrainResultLiquid, IsRepair, SpecialKnown;
+    public int Amount, Intelligence;
+    public float ResultCondition;
+    public List<MaterialRow> Ingredients;
+
+    internal static RecipeRow Capture(Recipe recipe, string guid, string owner) => new()
+    {
+        ModId = guid, Mod = owner, ResultId = recipe.result.id, Amount = recipe.result.amount,
+        ResultCondition = recipe.result.resultCondition, IsLiquid = recipe.result.isLiquid,
+        DontDrainResultLiquid = recipe.result.dontDrainResultLiquid, Category = recipe.category.ToString(),
+        IsRepair = recipe.isRepair, SpecialKnown = recipe.specialKnown, Intelligence = recipe.INT,
+        Ingredients = recipe.items?.Select(MaterialRow.Capture).ToList()
+    };
+
+    // Bind to the unedited recipe, not its position or the localized display name.
+    internal string Key()
+    {
+        var identity = JsonConvert.SerializeObject(new { ModId, ResultId, Amount, ResultCondition, IsLiquid,
+            DontDrainResultLiquid, Category, IsRepair, Intelligence, Ingredients });
+        using var digest = SHA256.Create();
+        var bytes = digest.ComputeHash(Encoding.UTF8.GetBytes(identity));
+        return ResultId + ":" + BitConverter.ToString(bytes, 0, 12).Replace("-", "").ToLowerInvariant();
+    }
+
+    internal Action Prepare(Recipe target, Func<string, bool, bool> exists, Func<string, bool> qualityExists)
+    {
+        Check.Require(!string.IsNullOrWhiteSpace(ResultId) && exists(ResultId, IsLiquid), "找不到产物：" + ResultId);
+        Check.Require(Amount >= 1 && Amount <= 9999, "产量范围为 1–9999。");
+        Check.Require(Intelligence >= 0 && Intelligence <= 999, "智力范围为 0–999。");
+        Check.Range(ResultCondition, "产物状态或毫升数", 0, IsLiquid ? 10000000 : 1);
+        Check.Require(Enum.TryParse<Recipes.RecipeCategory>(Category, true, out var category) &&
+            (Enum.IsDefined(typeof(Recipes.RecipeCategory), category) || category == target.category), "无效分类：" + Category);
+        Check.Require(Ingredients != null && Ingredients.Count > 0 && Ingredients.Count <= 256, "请保留 1–256 行材料。");
+        var items = new List<RecipeItem>();
+        for (int i = 0; i < Ingredients.Count; i++)
+        {
+            Check.Require(Ingredients[i] != null, "材料行不能为空。");
+            items.Add(Ingredients[i].Build(i, exists, qualityExists));
+        }
+        var result = new RecipeResult { id = ResultId, amount = Amount, resultCondition = ResultCondition,
+            isLiquid = IsLiquid, dontDrainResultLiquid = DontDrainResultLiquid };
+        return () =>
+        {
+            // Keep reference-based unlock checks, discovery state and save indices intact.
+            target.result = result;
+            target.items = items;
+            target.category = category;
+            target.INT = Intelligence;
+            target.isRepair = IsRepair;
+            target.specialKnown = SpecialKnown;
+        };
+    }
+}
+
+internal sealed class RecipeEntry
+{
+    internal string Key, Title, Search;
+    internal Recipe Target;
+    internal RecipeRow Original;
+    internal RecipeRow Snapshot() => RecipeRow.Capture(Target, Original.ModId, Original.Mod);
+
+    internal void UpdateLabel()
+    {
+        string Label(string id) => id != null && Item.GlobalItems.TryGetValue(id, out var info) ? info?.fullName ?? id : id;
+        var id = Target.result.id;
+        Title = (Target.result.isLiquid ? id : Label(id)) + "  ×" + Target.result.amount;
+        Search = string.Join(" ", Title, id, Original.Mod, Original.ModId, Target.category.ToString(),
+            string.Join(" ", Target.items.Select(i => i.specific ? i.specificId + " " + Label(i.specificId) : i.quality?.id)));
+    }
+}
+
+internal sealed class RecipeCatalog
+{
+    internal readonly List<RecipeEntry> Entries = new();
+    private readonly HashSet<string> qualities = new(StringComparer.Ordinal);
+    private readonly JsonCatalog<RecipeRow> file;
+
+    internal RecipeCatalog(string path) => file = new JsonCatalog<RecipeRow>(path);
+
+    internal void Load(IEnumerable<Recipe> recipes, Action<string> warn)
+    {
+        var duplicates = new Dictionary<string, int>();
+        foreach (var info in Item.GlobalItems.Values)
+            if (info?.qualities != null) foreach (var q in info.qualities) if (q != null) qualities.Add(q.id);
+        foreach (var recipe in recipes)
+        {
+            if (recipe?.result?.id == null || recipe.items == null || recipe.items.Any(i => i == null))
+            {
+                warn("跳过缺失产物或材料的配方。");
+                continue;
+            }
+            foreach (var item in recipe.items) if (item.quality != null) qualities.Add(item.quality.id);
+            RecipeRegistry.TryGetOwnerModGuid(recipe, out var guid);
+            var original = RecipeRow.Capture(recipe, guid, Origin.Name(guid, recipe.result.id));
+            var key = original.Key();
+            duplicates.TryGetValue(key, out var n);
+            duplicates[key] = n + 1;
+            if (n > 0) key += ":" + n.ToString(CultureInfo.InvariantCulture);
+            Entries.Add(new RecipeEntry { Key = key, Original = original, Target = recipe });
+        }
+        foreach (var entry in Entries)
+        {
+            try
+            {
+                var row = file.GetOrAdd(entry.Key, entry.Original);
+                if (!ReferenceEquals(row, entry.Original) && JsonConvert.SerializeObject(row) != JsonConvert.SerializeObject(entry.Original))
+                    row.Prepare(entry.Target, Exists, qualities.Contains)();
+            }
+            catch (Exception e) { warn($"配方 {entry.Key} 未应用：{e.Message}"); }
+            entry.UpdateLabel();
+        }
+        file.SaveIfChanged();
+    }
+
+    private static bool Exists(string id, bool liquid) => liquid ? Liquids.Registry?.ContainsKey(id) == true : Item.GlobalItems.ContainsKey(id);
+
+    internal void Save(RecipeEntry entry, RecipeRow row)
+    {
+        Check.Require(Recipes.recipes.Contains(entry.Target), "配方表已刷新，请重新进入世界。");
+        var apply = row.Prepare(entry.Target, Exists, qualities.Contains);
+        file.SaveRow(entry.Key, row);
+        apply();
+        entry.UpdateLabel();
+    }
+}
