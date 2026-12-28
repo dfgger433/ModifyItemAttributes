@@ -55,7 +55,7 @@ internal sealed class ItemRow
     internal void Validate(ItemRow original)
     {
         Check.Require(Id == original.Id, "请勿修改物品 id。");
-        Check.Range(Weight, "重量");
+        Check.Range(Weight, "重量", original.Weight < 0 ? float.MinValue : 0);
         Check.Range(DecayMinutes, "腐坏分钟数", 0, 1e9f);
         if (DecayMinutes > 0) Check.Range(1.666f / DecayMinutes, "腐坏速度");
         Check.Range(RotSpeed, "腐坏速度", float.MinValue);
@@ -75,35 +75,36 @@ internal sealed class ItemRow
     internal void Apply(ItemInfo info, ItemRow original)
     {
         Validate(original);
-        info.weight = Weight ?? info.weight;
-        info.scaleWeightWithCondition = ScaleWeightWithCondition ?? info.scaleWeightWithCondition;
+        info.weight = Weight ?? original.Weight.Value;
+        info.scaleWeightWithCondition = ScaleWeightWithCondition ?? original.ScaleWeightWithCondition.Value;
+        info.decayMinutes = original.DecayMinutes ?? 0;
+        info.rotSpeed = original.RotSpeed ?? 0;
         if (DecayMinutes.HasValue && DecayMinutes != original.DecayMinutes)
         {
             info.decayMinutes = DecayMinutes.Value;
             info.rotSpeed = info.decayMinutes > 0 ? 1.666f / info.decayMinutes : 0;
         }
         else if (RotSpeed.HasValue && RotSpeed != original.RotSpeed) info.rotSpeed = RotSpeed.Value;
-        if (info is LiquidItemInfo liquid && original.LiquidCapacity.HasValue && LiquidCapacity > 0)
-            liquid.capacity = LiquidCapacity.Value;
-        info.wearable = Wearable ?? info.wearable;
-        info.wearableCanBeHeld = WearableCanBeHeld ?? info.wearableCanBeHeld;
-        info.wearSlotId = EmptyToNull(WearSlotId) ?? info.wearSlotId;
-        info.desiredWearLimb = EmptyToNull(DesiredWearLimb) ?? info.desiredWearLimb;
-        info.wearableIsolation = Insulation ?? info.wearableIsolation;
-        info.wearableArmor = Armor ?? info.wearableArmor;
-        info.wearableHitDurabilityLossMultiplier = HitDurabilityLossMultiplier ?? info.wearableHitDurabilityLossMultiplier;
-        info.jumpHeightMultChange = JumpHeightMultChange ?? info.jumpHeightMultChange;
-        info.value = Value ?? info.value;
-        info.combineable = Combineable ?? info.combineable;
-        info.untradeable = Untradeable ?? info.untradeable;
+        if (info is LiquidItemInfo liquid && original.LiquidCapacity.HasValue)
+            liquid.capacity = LiquidCapacity > 0 ? LiquidCapacity.Value : original.LiquidCapacity.Value;
+        info.wearable = Wearable ?? original.Wearable.Value;
+        info.wearableCanBeHeld = WearableCanBeHeld ?? original.WearableCanBeHeld ?? false;
+        info.wearSlotId = EmptyToNull(WearSlotId) ?? original.WearSlotId;
+        info.desiredWearLimb = EmptyToNull(DesiredWearLimb) ?? original.DesiredWearLimb;
+        info.wearableIsolation = Insulation ?? original.Insulation ?? 0;
+        info.wearableArmor = Armor ?? original.Armor ?? 0;
+        info.wearableHitDurabilityLossMultiplier = HitDurabilityLossMultiplier ?? original.HitDurabilityLossMultiplier ?? 0;
+        info.jumpHeightMultChange = JumpHeightMultChange ?? original.JumpHeightMultChange ?? 0;
+        info.value = Value ?? original.Value.Value;
+        info.combineable = Combineable ?? original.Combineable.Value;
+        info.untradeable = Untradeable ?? original.Untradeable.Value;
     }
 
     internal void ApplyBag(ContainerProperties bag, ItemRow original)
     {
-        bag.Capacity = Capacity ?? bag.Capacity;
-        bag.MaxWeightPerItem = MaxWeightPerItem ?? bag.MaxWeightPerItem;
-        if (EncumbranceReductionPercent.HasValue && EncumbranceReductionPercent != original.EncumbranceReductionPercent)
-            bag.EncumbranceReduction = 1f - EncumbranceReductionPercent.Value / 100f;
+        bag.Capacity = Capacity ?? original.Capacity.Value;
+        bag.MaxWeightPerItem = MaxWeightPerItem ?? original.MaxWeightPerItem.Value;
+        bag.EncumbranceReduction = 1f - (EncumbranceReductionPercent ?? original.EncumbranceReductionPercent.Value) / 100f;
     }
 }
 
@@ -112,10 +113,17 @@ internal sealed class ItemCatalog
     private readonly Dictionary<string, ContainerProperties> bags = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<ItemInfo, ItemRow> originals = new();
 
-    internal void Load(string path, Action<string> warn)
+    private readonly Dictionary<string, Action> reload = new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<string> Paths => reload.Keys;
+    internal void Refresh(string path)
+    {
+        if (reload.TryGetValue(path, out var load)) load();
+    }
+
+    internal void Load(ConfigTree tree, Action<string> warn)
     {
         bags.Clear();
-        var file = new JsonCatalog<ItemRow>(path);
+        reload.Clear();
         foreach (var pair in Item.GlobalItems.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             var id = pair.Key;
@@ -126,18 +134,28 @@ internal sealed class ItemCatalog
                 ItemRegistry.TryGetOwnerModGuid(id, out var guid);
                 var bag = ReadBag(id, info);
                 var original = originals.GetValue(info, i => ItemRow.Capture(id, i, guid, Origin.Name(guid, id), bag));
-                var row = file.GetOrAdd(id, original);
-                if (ReferenceEquals(row, original)) continue;
-                row.Apply(info, original);
-                if (bag == null) continue;
-                row.ApplyBag(bag, original);
-                if (bag.Capacity != original.Capacity || bag.MaxWeightPerItem != original.MaxWeightPerItem ||
-                    row.EncumbranceReductionPercent.HasValue && row.EncumbranceReductionPercent != original.EncumbranceReductionPercent)
+                var path = tree.ItemPath(original);
+                void Read(bool hot)
+                {
+                    var file = new JsonCatalog<ItemRow>(path, id);
+                    var row = file.GetOrAdd(id, original);
+                    file.SaveIfChanged();
+                    if (!hot && ReferenceEquals(row, original)) return;
+                    row.Apply(info, original);
+                    if (bag == null) return;
+                    row.ApplyBag(bag, original);
+                    bool changed = bag.Capacity != original.Capacity || bag.MaxWeightPerItem != original.MaxWeightPerItem ||
+                        row.EncumbranceReductionPercent.HasValue && row.EncumbranceReductionPercent != original.EncumbranceReductionPercent;
                     bags[id] = bag;
+                    if (hot && Item.allItems != null)
+                        foreach (var item in Item.allItems) if (item && item.id == id) ApplyContainer(item);
+                    if (!changed) bags.Remove(id);
+                }
+                reload[path] = () => Read(true);
+                Read(false);
             }
             catch (Exception e) { warn($"物品 {id} 未应用：{e.Message}"); }
         }
-        file.SaveIfChanged();
         if (bags.Count > 0 && Item.allItems != null)
             foreach (var item in Item.allItems) ApplyContainer(item);
     }

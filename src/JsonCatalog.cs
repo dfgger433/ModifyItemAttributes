@@ -25,9 +25,22 @@ internal sealed class JsonCatalog<T> where T : class
     private string original;
     private bool changed;
 
-    internal JsonCatalog(string path)
+    private readonly string singleKey;
+    internal string PathName => path;
+    internal IEnumerable<string> Keys { get { foreach (var p in rows.Properties()) yield return p.Name; } }
+    internal bool Contains(string key) => rows.Property(key, StringComparison.Ordinal) != null;
+    internal JObject Raw(string key) => (JObject)rows[key];
+    internal void Seed(string key, JObject source)
+    {
+        if (Contains(key)) return;
+        rows.Add(key, source.DeepClone());
+        changed = true;
+    }
+
+    internal JsonCatalog(string path, string singleKey = null)
     {
         this.path = path ?? throw new ArgumentNullException(nameof(path));
+        this.singleKey = singleKey;
         if (!File.Exists(path))
         {
             rows = new JObject();
@@ -40,7 +53,8 @@ internal sealed class JsonCatalog<T> where T : class
         {
             DateParseHandling = DateParseHandling.None, MaxDepth = 32
         };
-        rows = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+        var root = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+        rows = singleKey == null ? root : new JObject { [singleKey] = root };
         if (reader.Read()) throw new InvalidDataException("JSON 根对象后还有内容。");
     }
 
@@ -59,7 +73,7 @@ internal sealed class JsonCatalog<T> where T : class
     internal void SaveIfChanged()
     {
         if (!changed) return;
-        var content = rows.ToString(Formatting.Indented) + Environment.NewLine;
+        var content = (singleKey == null ? rows : rows[singleKey]).ToString(Formatting.Indented) + Environment.NewLine;
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -69,7 +83,7 @@ internal sealed class JsonCatalog<T> where T : class
             else
             {
                 if (File.ReadAllText(path) != original)
-                    throw new IOException("文件已被外部修改，请重新进入世界后再编辑。");
+                    throw new IOException("文件已被外部修改。请先热重载，核对内容后再保存。");
                 File.Replace(temp, path, path + ".bak");
             }
             original = content;
@@ -86,7 +100,7 @@ internal sealed class JsonCatalog<T> where T : class
         rows[key] = updated;
         changed = true;
         try { SaveIfChanged(); }
-        catch { rows[key] = previous; throw; }
+        catch { rows[key] = previous; changed = false; throw; }
     }
 }
 

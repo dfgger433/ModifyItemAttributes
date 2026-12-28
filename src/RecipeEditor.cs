@@ -24,6 +24,10 @@ internal sealed class RecipeEditor : IDisposable
     private Vector2 listScroll, materialScroll;
     private string query = "", message = "";
     private bool error, dirty, confirm;
+    private bool conflict;
+    internal Action ReloadRequested;
+    internal Action<string> Saved;
+    internal Action<Exception> Failed;
     private Font font;
     private GUIStyle text, title, field, button, caption;
     private static Rect Launcher => new(Screen.width - 163, 76, 143, 36);
@@ -41,6 +45,30 @@ internal sealed class RecipeEditor : IDisposable
     }
 
     internal void Close() => IsOpen = false;
+
+    internal void Refreshed(string path, string status, bool failed)
+    {
+        Filter();
+        if (selected != null && (path == null || selected.Path == path))
+        {
+            if (dirty)
+            {
+                conflict = true;
+                status = "已保留草稿。文件已重载或出错，请撤销编辑后核对最新值。";
+                failed = true;
+            }
+            else if (path == null || !failed) Choose(selected, false);
+        }
+        error = failed;
+        message = status;
+    }
+
+    private void Edited()
+    {
+        dirty = true;
+        confirm = false;
+        if (!conflict) { error = false; message = ""; }
+    }
 
     private void Filter()
     {
@@ -86,8 +114,13 @@ internal sealed class RecipeEditor : IDisposable
         return clicked;
     }
 
-    private string Field(float x, float y, float width, string value) =>
-        GUI.TextField(new Rect(x, y, width, 31), value ?? "", 128, field);
+    private string Field(float x, float y, float width, string value, bool edit = true)
+    {
+        string old = value ?? "";
+        string current = GUI.TextField(new Rect(x, y, width, 31), old, 128, field);
+        if (edit && current != old) Edited();
+        return current;
+    }
 
     private void Number(float x, float y, float width, string key, float value)
     {
@@ -109,14 +142,14 @@ internal sealed class RecipeEditor : IDisposable
         return value;
     }
 
-    private void Choose(RecipeEntry entry)
+    private void Choose(RecipeEntry entry, bool focus = true)
     {
-        GUI.FocusControl(null);
+        if (focus) GUI.FocusControl(null);
         selected = entry;
         draft = entry.Snapshot();
         numbers.Clear();
         materialScroll = Vector2.zero;
-        dirty = confirm = error = false;
+        dirty = confirm = error = conflict = false;
         message = "";
     }
 
@@ -152,10 +185,11 @@ internal sealed class RecipeEditor : IDisposable
             Fill(new Rect(0, 0, 1080, 686), Ground);
             Fill(new Rect(0, 0, 1080, 4), Blue);
             Label(18, 16, 320, "配方工作台", Ink, title);
+            if (Button(832, 14, 126, "热重载", Blue)) ReloadRequested?.Invoke();
             if (Button(969, 14, 94, "关闭  Esc")) { Close(); return; }
             if (catalog == null)
             {
-                Label(24, 85, 980, "配方目录加载失败。请检查 recipes.json 和 BepInEx 日志后重新进入世界。", Warning);
+                Label(24, 85, 980, "配方目录加载失败。请检查配置和 BepInEx 日志后点击热重载。", Warning);
                 return;
             }
             DrawList();
@@ -169,7 +203,7 @@ internal sealed class RecipeEditor : IDisposable
     {
         Fill(new Rect(12, 59, 301, 613), Tray);
         Label(20, 64, 282, $"产物 / 材料 / Mod   ·   {matches.Count} 条", Blue, caption);
-        string next = Field(21, 95, 229, query);
+        string next = Field(21, 95, 229, query, false);
         if (Button(255, 94, 48, "清空")) next = "";
         if (next != query) { query = next; Filter(); listScroll = Vector2.zero; }
         if (matches.Count == 0) Label(23, 149, 275, "没有匹配项，试试更短的 ID。", Ink);
@@ -195,9 +229,7 @@ internal sealed class RecipeEditor : IDisposable
 
     private void DrawForm()
     {
-        Label(335, 16, 618, selected.Title + "   /   " + selected.Original.Mod, Lilac);
-        bool oldChanged = GUI.changed;
-        GUI.changed = false;
+        Label(335, 16, 484, selected.Title + "   /   " + selected.Original.Mod, Lilac);
         Label(335, 62, 270, "产物 ID", Blue);
         Label(611, 62, 90, "数量", Blue);
         Label(705, 62, 149, draft.IsLiquid ? "体积 (mL)" : "状态 (0–1)", Blue);
@@ -206,7 +238,7 @@ internal sealed class RecipeEditor : IDisposable
         Number(611, 94, 85, "count", draft.Amount);
         Number(705, 94, 144, "condition", draft.ResultCondition);
         Number(859, 94, 85, "int", draft.Intelligence);
-        if (Button(953, 94, 107, draft.IsLiquid ? "液体" : "物品")) { draft.IsLiquid = !draft.IsLiquid; dirty = true; }
+        if (Button(953, 94, 107, draft.IsLiquid ? "液体" : "物品")) { draft.IsLiquid = !draft.IsLiquid; Edited(); }
         Label(335, 137, 52, "分类", Ink);
         draft.Category = Field(390, 137, 166, draft.Category);
         Toggle(566, 137, 110, "维修", ref draft.IsRepair);
@@ -217,11 +249,9 @@ internal sealed class RecipeEditor : IDisposable
         {
             draft.Ingredients.Add(new MaterialRow { ItemId = "", MinimumCondition = 1, DestroyItem = true });
             materialScroll.y = draft.Ingredients.Count * 100;
-            dirty = true;
+            Edited();
         }
         DrawMaterials();
-        if (GUI.changed) { dirty = true; confirm = false; message = ""; }
-        GUI.changed |= oldChanged;
         Label(335, 574, 718, "物品用量按状态比例填写；液体按 mL 填写。特性模式另填所需特性值。", Blue, caption);
         Label(335, 601, 720, message.Length > 0 ? message : dirty ? "尚未保存" : "", error ? Warning : Lilac);
         if (Button(335, 635, 130, "撤销编辑")) Choose(selected);
@@ -237,7 +267,7 @@ internal sealed class RecipeEditor : IDisposable
     private void Toggle(float x, float y, float w, string label, ref bool value)
     {
         if (Button(x, y, w, label + (value ? " · 是" : " · 否"), value ? Blue : Color.white))
-        { value = !value; dirty = true; message = ""; confirm = false; }
+        { value = !value; Edited(); }
     }
 
     private void DrawMaterials()
@@ -256,7 +286,7 @@ internal sealed class RecipeEditor : IDisposable
                 m.QualityId = toQuality ? "" : null;
                 m.ItemId = toQuality ? null : "";
                 m.QualityAmount = toQuality ? 1 : null;
-                dirty = true;
+                Edited();
             }
             if (m.QualityId == null) m.ItemId = Field(149, y + 8, 248, m.ItemId);
             else m.QualityId = Field(149, y + 8, 248, m.QualityId);
@@ -273,7 +303,7 @@ internal sealed class RecipeEditor : IDisposable
                         else numbers.Remove(prefix + j);
                     numbers.Remove(prefix + list.Count);
                 }
-                dirty = true;
+                Edited();
                 GUI.FocusControl(null);
                 break;
             }
@@ -294,6 +324,7 @@ internal sealed class RecipeEditor : IDisposable
     {
         try
         {
+            Check.Require(!conflict, "请先撤销编辑，核对重载后的配方。");
             draft.ResultId = draft.ResultId.Trim();
             draft.Amount = ReadInt("count", "数量");
             draft.Intelligence = ReadInt("int", "智力");
@@ -313,7 +344,8 @@ internal sealed class RecipeEditor : IDisposable
             Choose(selected);
             message = "已保存并应用。";
         }
-        catch (Exception e) { error = true; message = e.Message; }
+        catch (Exception e) { error = true; message = "保存失败：" + e.Message; Failed?.Invoke(e); return; }
+        Saved?.Invoke(selected.Path);
     }
 
     public void Dispose() { if (font) UnityEngine.Object.Destroy(font); }

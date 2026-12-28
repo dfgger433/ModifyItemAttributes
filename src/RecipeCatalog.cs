@@ -107,7 +107,7 @@ internal sealed class RecipeRow
 
 internal sealed class RecipeEntry
 {
-    internal string Key, Title, Search;
+    internal string Key, Title, Search, Path;
     internal Recipe Target;
     internal RecipeRow Original;
     internal RecipeRow Snapshot() => RecipeRow.Capture(Target, Original.ModId, Original.Mod);
@@ -126,9 +126,11 @@ internal sealed class RecipeCatalog
 {
     internal readonly List<RecipeEntry> Entries = new();
     private readonly HashSet<string> qualities = new(StringComparer.Ordinal);
-    private readonly JsonCatalog<RecipeRow> file;
-
-    internal RecipeCatalog(string path) => file = new JsonCatalog<RecipeRow>(path);
+    private readonly Dictionary<string, JsonCatalog<RecipeRow>> files = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<RecipeEntry>> groups = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConfigTree tree;
+    internal IEnumerable<string> Paths => groups.Keys;
+    internal RecipeCatalog(ConfigTree tree) => this.tree = tree;
 
     internal void Load(IEnumerable<Recipe> recipes, Action<string> warn)
     {
@@ -149,20 +151,35 @@ internal sealed class RecipeCatalog
             duplicates.TryGetValue(key, out var n);
             duplicates[key] = n + 1;
             if (n > 0) key += ":" + n.ToString(CultureInfo.InvariantCulture);
-            Entries.Add(new RecipeEntry { Key = key, Original = original, Target = recipe });
-        }
-        foreach (var entry in Entries)
-        {
-            try
-            {
-                var row = file.GetOrAdd(entry.Key, entry.Original);
-                if (!ReferenceEquals(row, entry.Original) && JsonConvert.SerializeObject(row) != JsonConvert.SerializeObject(entry.Original))
-                    row.Prepare(entry.Target, Exists, qualities.Contains)();
-            }
-            catch (Exception e) { warn($"配方 {entry.Key} 未应用：{e.Message}"); }
+            Item.GlobalItems.TryGetValue(original.ResultId, out var product);
+            string path = tree.RecipePath(key, original.IsLiquid ? null : product?.fullName, original);
+            var entry = new RecipeEntry { Key = key, Original = original, Target = recipe, Path = path };
             entry.UpdateLabel();
+            Entries.Add(entry);
+            if (!groups.TryGetValue(path, out var group)) groups[path] = group = new List<RecipeEntry>();
+            group.Add(entry);
+        }
+        foreach (var path in Paths)
+            try { Refresh(path, false); }
+            catch (Exception e) { warn($"配方 {path} 未应用：{e.Message}"); }
+    }
+
+    internal void Refresh(string path, bool hot = true)
+    {
+        if (!groups.TryGetValue(path, out var group)) return;
+        var file = new JsonCatalog<RecipeRow>(path);
+        var pending = new List<Action>();
+        foreach (var entry in group)
+        {
+            var row = file.GetOrAdd(entry.Key, entry.Original);
+            var baseline = hot ? entry.Snapshot() : entry.Original;
+            if (JsonConvert.SerializeObject(row) != JsonConvert.SerializeObject(baseline))
+                pending.Add(row.Prepare(entry.Target, Exists, qualities.Contains));
         }
         file.SaveIfChanged();
+        foreach (var apply in pending) apply();
+        foreach (var entry in group) entry.UpdateLabel();
+        files[path] = file;
     }
 
     private static bool Exists(string id, bool liquid) => liquid ? Liquids.Registry?.ContainsKey(id) == true : Item.GlobalItems.ContainsKey(id);
@@ -171,6 +188,7 @@ internal sealed class RecipeCatalog
     {
         Check.Require(Recipes.recipes.Contains(entry.Target), "配方表已刷新，请重新进入世界。");
         var apply = row.Prepare(entry.Target, Exists, qualities.Contains);
+        Check.Require(files.TryGetValue(entry.Path, out var file), "请先修复此配方文件并热重载。");
         file.SaveRow(entry.Key, row);
         apply();
         entry.UpdateLabel();
