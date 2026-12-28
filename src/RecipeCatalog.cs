@@ -67,6 +67,14 @@ internal sealed class RecipeRow
     };
 
     // Bind to the unedited recipe, not its position or the localized display name.
+    internal string NetworkKey()
+    {
+        // CCL may not know a snapshot-only registration's owner GUID on a joining client.
+        var row = (RecipeRow)MemberwiseClone();
+        row.ModId = null;
+        return row.Key();
+    }
+
     internal string Key()
     {
         var identity = JsonConvert.SerializeObject(new { ModId, ResultId, Amount, ResultCondition, IsLiquid,
@@ -163,6 +171,36 @@ internal sealed class RecipeCatalog
     private readonly HashSet<Recipe> known = new();
     internal IEnumerable<string> Paths => groups.Keys;
     internal RecipeCatalog(ConfigTree tree) => this.tree = tree;
+
+    internal void BindRemote(IEnumerable<Recipe> recipes)
+    {
+        foreach (var info in Item.GlobalItems.Values)
+            if (info?.qualities != null) foreach (var q in info.qualities) if (q != null) qualities.Add(q.id);
+        foreach (var recipe in recipes)
+        {
+            if (recipe?.result == null || recipe.items == null || !known.Add(recipe)) continue;
+            foreach (var item in recipe.items) if (item?.quality != null) qualities.Add(item.quality.id);
+            var snapshot = RecipeRow.Capture(recipe, null, null);
+            Entries.Add(new RecipeEntry { Original = snapshot, Target = recipe, Key = snapshot.Key() });
+        }
+    }
+
+    internal Action PrepareRemote(RecipeRow[] values, string[] identities)
+    {
+        Check.Require(values != null && identities != null && values.Length == Entries.Count && identities.Length == values.Length &&
+            Recipes.recipes.Count == Entries.Count, "配方数量与房主不一致");
+        var operations = new List<Action>();
+        for (int i = 0; i < Entries.Count; i++)
+        {
+            var entry = Entries[i];
+            Check.Require(ReferenceEquals(Recipes.recipes[i], entry.Target) && entry.Target.index == i && identities[i] == entry.Original.NetworkKey(),
+                "配方顺序或原始定义不一致：#" + i + " " + entry.Original.ResultId);
+            var value = values[i];
+            Check.Require(value != null, "房主配方数据缺失");
+            operations.Add(value.Prepare(entry.Target, Exists, qualities.Contains));
+        }
+        return () => { foreach (var apply in operations) apply(); };
+    }
 
     internal void Load(IEnumerable<Recipe> recipes, Action<string> warn)
     {

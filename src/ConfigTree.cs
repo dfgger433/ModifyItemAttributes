@@ -60,6 +60,23 @@ internal sealed class ConfigTree
         }
     }
 
+    // Upgrade 1.2 at launch. A fresh install waits for the game registries.
+    internal static void UpgradeExisting(string root, Action<string> warn)
+    {
+        if (!Directory.Exists(Path.Combine(root, "属性")) && !Directory.Exists(Path.Combine(root, "配方"))) return;
+        var tree = new ConfigTree(root, warn);
+        foreach (var product in tree.Products)
+        {
+            try
+            {
+                var file = new JsonCatalog<RecipeRow>(product.Key);
+                RecipeMarker.Ensure(file, product.Value);
+                file.SaveIfChanged();
+            }
+            catch (Exception ex) { warn($"升级占位文件失败：{product.Key}：{ex.Message}"); }
+        }
+    }
+
     private static string OriginalId(string key) => Fingerprint.Replace(key, "");
     private static string Identity(string kind, string id, string guid) => kind + "\n" + guid + "\n" + id;
     private static string Label(string value, string fallback)

@@ -160,6 +160,14 @@ internal sealed class RecipeEditor : IDisposable
         message = "";
     }
 
+    internal void DrawNetworkStatus(string status)
+    {
+        Styles();
+        var width = Mathf.Min(820, Screen.width - 32);
+        Fill(new Rect(16, 15, width, 38), Ground);
+        Label(26, 20, width - 18, status, Warning);
+    }
+
     internal void Draw()
     {
         Styles();

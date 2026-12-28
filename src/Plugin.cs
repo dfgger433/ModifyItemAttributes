@@ -12,9 +12,10 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.2.1")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.3.0")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency("CasualtiesMP", BepInDependency.DependencyFlags.SoftDependency)]
 [HarmonyPatch]
 public sealed class Plugin : BaseUnityPlugin
 {
@@ -34,20 +35,37 @@ public sealed class Plugin : BaseUnityPlugin
     private readonly Dictionary<string, ItemInfo> known = new(StringComparer.Ordinal);
     private Language language;
     private int recipeCount;
+    private TogetherSync sync;
+    private bool remote;
+    private RecipeCatalog localCatalog;
 
     private void Awake()
     {
         instance = this;
         folder = ConfigTree.BesidePlugin(string.IsNullOrEmpty(Info.Location) ? typeof(Plugin).Assembly.Location : Info.Location);
+        try { ConfigTree.UpgradeExisting(folder, Logger.LogWarning); }
+        catch (Exception ex) { Logger.LogError("目录升级失败，进入世界时将重试：" + ex.Message); }
+        sync = new TogetherSync(Logger.LogInfo, RefreshCrafting);
+        sync.Register();
         editor.ReloadRequested = ManualReload;
         editor.Saved = path =>
         {
             live?.Accept(path);
+            sync.Modified(Time.realtimeSinceStartup);
             Logger.LogInfo("配方已保存并应用：" + path);
             RefreshCrafting();
         };
         editor.Failed = ex => Logger.LogError("配方保存失败：" + ex);
         harmony.PatchAll(typeof(Plugin));
+        // HarmonyX can run other prefixes even when the original method is skipped.
+        // Together submits from its own prefix, so guard its actual click handler as well.
+        var commit = AccessTools.TypeByName("Together.CraftCommit");
+        if (commit != null)
+        {
+            var click = AccessTools.Method(commit, "TryClick", new[] { typeof(PlayerCamera) });
+            if (click != null) harmony.Patch(click, prefix: new HarmonyMethod(typeof(Plugin), nameof(GuardTogetherClick)));
+            else Logger.LogWarning("无法找到 Together 制作提交入口，请核对 Together 版本。");
+        }
         var option = ModSettings.DebugOption(value => { debug = value; if (!debug) editor.Close(); });
         if (!ModOptionsRegistry.Register(option)) Logger.LogError("CCL 设置页注册失败。");
         Logger.LogInfo("物品与配方目录：" + folder);
@@ -63,6 +81,8 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Reload()
     {
+        remote = TogetherSync.IsClient;
+        localCatalog = null;
         editor.Bind(null);
         live = null;
         recipes = null;
@@ -73,14 +93,19 @@ public sealed class Plugin : BaseUnityPlugin
             var gameRecipes = Recipes.recipes.ToArray();
             known.Clear();
             foreach (var pair in gameItems) known[pair.Key] = pair.Value;
-            tree = new ConfigTree(folder, Logger.LogWarning);
-            items.Load(tree, gameItems, Logger.LogWarning);
+            tree = remote ? null : new ConfigTree(folder, Logger.LogWarning);
+            items.Load(tree, gameItems, Logger.LogWarning, remote: remote);
             Logger.LogInfo($"已扫描 {Item.GlobalItems.Count} 件物品。");
             recipes = new RecipeCatalog(tree);
-            recipes.Load(gameRecipes, Logger.LogWarning);
+            if (remote) recipes.BindRemote(gameRecipes);
+            else recipes.Load(gameRecipes, Logger.LogWarning);
             recipeCount = gameRecipes.Length;
-            editor.Bind(recipes);
-            live = new LiveFiles(items.Paths.Concat(recipes.Paths));
+            if (!remote)
+            {
+                editor.Bind(recipes);
+                live = new LiveFiles(items.Paths.Concat(recipes.Paths));
+            }
+            sync.Bind(items, recipes, remote);
             Logger.LogInfo($"已扫描 {recipes.Entries.Count} 条配方。");
         }
         catch (Exception ex) { Logger.LogError("配置加载失败：" + ex); }
@@ -114,11 +139,12 @@ public sealed class Plugin : BaseUnityPlugin
         bool moreRecipes = Recipes.recipes != null && Recipes.recipes.Count > recipeCount;
         if (moreRecipes || added.Length != 0)
         {
-            recipes.Load(Recipes.recipes.ToArray(), Logger.LogWarning);
+            recipes.Load(Recipes.recipes?.ToArray() ?? Array.Empty<Recipe>(), Logger.LogWarning);
             editor.Refreshed("", "已检查新增物品与配方。", false);
         }
         recipeCount = Recipes.recipes?.Count ?? 0;
         if (added.Length != 0 || moreRecipes) live.Track(items.Paths.Concat(recipes.Paths));
+        if (added.Length != 0 || moreRecipes) sync.Modified(Time.realtimeSinceStartup);
         if (added.Length != 0 || language != Locale.currentLang || known.Count != Item.GlobalItems.Count)
         {
             foreach (var key in known.Keys.Where(id => !Item.GlobalItems.ContainsKey(id)).ToArray()) known.Remove(key);
@@ -141,10 +167,54 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Update()
     {
-        if (live == null || Time.realtimeSinceStartup < nextPoll) return;
+        if (recipes == null || Time.realtimeSinceStartup < nextPoll) return;
         nextPoll = Time.realtimeSinceStartup + .04f;
         try
         {
+            if (sync.Tick(Time.realtimeSinceStartup))
+            {
+                if (!remote)
+                {
+                    remote = true;
+                    editor.Bind(null);
+                    localCatalog = recipes;
+                    sync.Bind(items, recipes, true);
+                }
+                else
+                {
+                    sync.Restore();
+                    remote = false;
+                    if (localCatalog == null) Reload();
+                    else
+                    {
+                        recipes = localCatalog;
+                        localCatalog = null;
+                        editor.Bind(recipes);
+                        sync.Bind(items, recipes, false);
+                        ManualReload();
+                    }
+                }
+                return;
+            }
+            if (remote)
+            {
+                if (Time.realtimeSinceStartup >= nextItemCheck && Item.GlobalItems != null && Recipes.recipes != null)
+                {
+                    nextItemCheck = Time.realtimeSinceStartup + 1f;
+                    var added = Item.GlobalItems.Where(p => !known.TryGetValue(p.Key, out var info) || !ReferenceEquals(info, p.Value)).ToArray();
+                    if (added.Length > 0 || recipeCount != Recipes.recipes.Count)
+                    {
+                        items.Load(null, added, Logger.LogWarning, true, true);
+                        foreach (var pair in added) known[pair.Key] = pair.Value;
+                        recipes.BindRemote(Recipes.recipes);
+                        recipeCount = Recipes.recipes.Count;
+                        sync.Modified(Time.realtimeSinceStartup);
+                        SyncTutorial();
+                    }
+                }
+                return;
+            }
+            if (live == null) return;
             foreach (string path in live.Poll()) RefreshFile(path, false);
             if (Time.realtimeSinceStartup >= nextItemCheck)
             {
@@ -164,6 +234,7 @@ public sealed class Plugin : BaseUnityPlugin
             live.Accept(path);
             if (!manual)
             {
+                sync.Modified(Time.realtimeSinceStartup);
                 editor.Refreshed(path, "热重载成功：" + Path.GetFileName(path), false);
                 RefreshCrafting();
                 Logger.LogInfo("热重载成功：" + path);
@@ -180,8 +251,10 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void ManualReload()
     {
+        if (remote || TogetherSync.IsClient) return;
         if (live == null) { Reload(); return; }
         int failed = items.Paths.Concat(recipes.Paths).Count(path => !RefreshFile(path, true));
+        sync.Modified(Time.realtimeSinceStartup);
         RefreshCrafting();
         editor.Refreshed(null, failed == 0 ? "已热重载全部属性与配方。" : $"{failed} 个文件加载失败，已保留生效值，详情见日志。", failed != 0);
     }
@@ -190,7 +263,13 @@ public sealed class Plugin : BaseUnityPlugin
     [HarmonyAfter(CUCoreLibPlugin.GUID, OtherConfig), HarmonyPriority(Priority.Last)]
     private static void ApplyBag(Item __instance) => instance?.items.ApplyContainer(__instance);
 
-    private bool Visible(PlayerCamera camera) => debug && camera && camera.body && camera.radialOpen &&
+    [HarmonyPatch(typeof(PlayerCamera), "TryCraft"), HarmonyPrefix, HarmonyPriority(Priority.First)]
+    [HarmonyBefore("CasualtiesMP")]
+    private static bool PermitCraft() => !instance || instance.sync == null || !instance.sync.BlockCraft;
+
+    private static bool GuardTogetherClick() => PermitCraft();
+
+    private bool Visible(PlayerCamera camera) => debug && !remote && !TogetherSync.IsClient && camera && camera.body && camera.radialOpen &&
         camera.radialMenu && camera.radialMenu.gameObject.activeInHierarchy && !PauseHandler.paused &&
         !camera.dragItem && (!camera.tradeMenu || !camera.tradeMenu.activeSelf);
 
@@ -202,6 +281,8 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void OnGUI()
     {
+        if (remote && sync != null && (sync.Status != null || (debug && PlayerCamera.main && PlayerCamera.main.radialOpen)))
+            editor.DrawNetworkStatus(sync.Status ?? "联机配置由房主管理，客户端只读。");
         if (!Visible(PlayerCamera.main)) { editor.Close(); return; }
         editor.Draw();
     }
@@ -209,6 +290,7 @@ public sealed class Plugin : BaseUnityPlugin
     private void OnDestroy()
     {
         harmony.UnpatchSelf();
+        sync?.Restore();
         editor.Dispose();
         instance = null;
     }

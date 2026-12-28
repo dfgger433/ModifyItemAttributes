@@ -111,6 +111,7 @@ internal sealed class ItemRow
 internal sealed class ItemCatalog
 {
     private readonly Dictionary<string, ContainerProperties> bags = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ContainerProperties> definitions = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<ItemInfo, ItemRow> originals = new();
 
     private readonly Dictionary<string, Action> reload = new(StringComparer.OrdinalIgnoreCase);
@@ -120,9 +121,9 @@ internal sealed class ItemCatalog
         if (reload.TryGetValue(path, out var load)) load();
     }
 
-    internal void Load(ConfigTree tree, IEnumerable<KeyValuePair<string, ItemInfo>> gameItems, Action<string> warn, bool append = false)
+    internal void Load(ConfigTree tree, IEnumerable<KeyValuePair<string, ItemInfo>> gameItems, Action<string> warn, bool append = false, bool remote = false)
     {
-        if (!append) { bags.Clear(); reload.Clear(); }
+        if (!append) { bags.Clear(); definitions.Clear(); reload.Clear(); }
         foreach (var pair in gameItems.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             var id = pair.Key;
@@ -132,7 +133,10 @@ internal sealed class ItemCatalog
             {
                 ItemRegistry.TryGetOwnerModGuid(id, out var guid);
                 var bag = ReadBag(id, info);
+                if (bag != null) definitions[id] = bag;
+                else definitions.Remove(id);
                 var original = originals.GetValue(info, i => ItemRow.Capture(id, i, guid, Origin.Name(guid, id), bag));
+                if (remote) continue;
                 var path = tree.ItemPath(original);
                 void Read(bool hot)
                 {
@@ -157,6 +161,59 @@ internal sealed class ItemCatalog
         }
         if (bags.Count > 0 && Item.allItems != null)
             foreach (var item in Item.allItems) ApplyContainer(item);
+    }
+
+    internal ItemRow[] CaptureActive()
+    {
+        return Item.GlobalItems.Where(p => p.Value != null).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p =>
+        {
+            definitions.TryGetValue(p.Key, out var bag);
+            if (p.Value is CustomItemInfo custom) bag = custom.Container;
+            var row = ItemRow.Capture(p.Key, p.Value, null, null, bag);
+            // Send effective values, including zero decay (null means no override on disk).
+            row.Name = null;
+            row.DecayMinutes = p.Value.decayMinutes;
+            row.RotSpeed = p.Value.rotSpeed;
+            return row;
+        }).ToArray();
+    }
+
+    internal Action PrepareRemote(ItemRow[] values)
+    {
+        var current = CaptureActive().ToDictionary(r => r.Id, StringComparer.Ordinal);
+        Check.Require(values != null && values.Length == current.Count, "物品数量与房主不一致");
+        var operations = new List<Action>();
+        foreach (var row in values)
+        {
+            Check.Require(row?.Id != null && current.ContainsKey(row.Id), "缺失或重复的物品：" + row?.Id);
+            var before = current[row.Id];
+            current.Remove(row.Id);
+            var info = Item.GlobalItems[row.Id];
+            var baseline = originals.TryGetValue(info, out var original) ? original : before;
+            row.Validate(baseline);
+            Check.Require(row.Weight.HasValue && row.Wearable.HasValue && row.DecayMinutes.HasValue && row.RotSpeed.HasValue &&
+                row.LiquidCapacity.HasValue == before.LiquidCapacity.HasValue && row.Capacity.HasValue == before.Capacity.HasValue &&
+                row.MaxWeightPerItem.HasValue == row.Capacity.HasValue && row.EncumbranceReductionPercent.HasValue == row.Capacity.HasValue,
+                "物品组件不一致：" + row.Id);
+            definitions.TryGetValue(row.Id, out var container);
+            if (info is CustomItemInfo custom) container = custom.Container;
+            operations.Add(() =>
+            {
+                row.Apply(info, baseline);
+                info.decayMinutes = row.DecayMinutes.Value;
+                info.rotSpeed = row.RotSpeed.Value;
+                info.wearSlotId = row.WearSlotId;
+                info.desiredWearLimb = row.DesiredWearLimb;
+                if (container == null) return;
+                row.ApplyBag(container, before);
+                bags[row.Id] = container;
+            });
+        }
+        return () =>
+        {
+            foreach (var apply in operations) apply();
+            if (Item.allItems != null) foreach (var item in Item.allItems) ApplyContainer(item);
+        };
     }
 
     private static ContainerProperties ReadBag(string id, ItemInfo info)
