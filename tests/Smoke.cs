@@ -31,6 +31,7 @@ internal static class Smoke
         try
         {
             if (args.Length == 2 && args[0] == "--migrate") Migrate(Path.GetFullPath(args[1]));
+            else if (args.Length == 2 && args[0] == "--verify-installed") VerifyInstalled(Path.GetFullPath(args[1]));
             else Run();
             return 0;
         }
@@ -44,6 +45,40 @@ internal static class Smoke
             }
             return 1;
         }
+    }
+
+    private static void VerifyInstalled(string dll)
+    {
+        if (!File.Exists(dll)) throw new FileNotFoundException(dll);
+        string root = ConfigTree.BesidePlugin(dll);
+        var items = new Dictionary<string, ItemInfo>();
+        int recipeCount = 0, files = 0;
+        foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "属性"), "*.json", SearchOption.AllDirectories))
+        {
+            var row = new JsonCatalog<ItemRow>(path, "item").GetOrAdd("item", null);
+            items.Add(row.Id, new ItemInfo { fullName = row.Name, weight = row.Weight ?? 0 });
+        }
+        foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "配方"), "*.json", SearchOption.AllDirectories))
+        {
+            var source = new JsonCatalog<RecipeRow>(path);
+            files++;
+            foreach (string key in source.Keys)
+            {
+                if (string.IsNullOrWhiteSpace(source.GetOrAdd(key, null).ResultId)) throw new InvalidDataException(path);
+                recipeCount++;
+            }
+        }
+        Expect(items.Count > 0 && recipeCount > 0, $"installed JSON: {items.Count} items, {recipeCount} recipes in {files} files");
+        var strings = new Dictionary<string, string>();
+        Locale.currentLang = new Language { other = strings };
+        var courses = TutorialHandler.availableCourses;
+        var warnings = new List<string>();
+        int added = ItemLessons.Sync(items, strings, courses, warnings.Add);
+        Expect(warnings.Count == 0 && added > 0 && !ItemLessons.Ids.Contains("bandage") && ItemLessons.Ids.All(id =>
+            Locale.GetTutorial(ItemLessons.Prefix + id) == strings["tut" + ItemLessons.Prefix + id]),
+            $"native courses + empty test language: {items.Count - added} already covered, {added} generated and resolved");
+        Expect(ItemLessons.Sync(items, strings, courses, warnings.Add) == 0 && courses.Count(c => c.type == typeof(ItemGuideCourse)) == 1,
+            "second scan: zero duplicates and one guide course");
     }
 
     private static void Migrate(string dir)
@@ -74,6 +109,7 @@ internal static class Smoke
     {
         var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cases", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        TutorialTest(dir);
         var option = ModSettings.DebugOption(_ => { });
         var validate = typeof(CUCoreLib.Registries.ModOptionsRegistry).GetMethod("Validate",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
@@ -85,6 +121,36 @@ internal static class Smoke
         Items(Path.Combine(dir, "items.json"));
         RecipesTest(Path.Combine(dir, "recipes.json"));
         Console.WriteLine($"{passed} checks passed");
+    }
+
+    private static void TutorialTest(string dir)
+    {
+        string plugin = Path.Combine(dir, "插件目录", "ModifyItemAttributes.dll");
+        var root = ConfigTree.BesidePlugin(plugin);
+        Expect(root == Path.GetDirectoryName(plugin), "data root is the DLL parent, not config or working directory");
+        var errors = new List<string>();
+        var tree = new ConfigTree(root, errors.Add);
+        var sample = new ItemRow { Id = "addon", Name = "测试背包", ModId = "addon.test", Mod = "测试模组" };
+        var path = tree.ItemPath(sample);
+        Expect(path == Path.Combine(root, "属性", "测试模组", "测试背包.json") && Directory.Exists(Path.Combine(root, "配方")), "DLL sibling layout");
+        var courses = TutorialHandler.availableCourses;
+        int originalCount = courses.Count;
+        var language = new Dictionary<string, string> { ["tutitem.existing"] = "existing guide" };
+        Locale.currentLang = new Language { other = language };
+        var items = new Dictionary<string, ItemInfo>
+        {
+            ["bandage"] = new ItemInfo(), ["existing"] = new ItemInfo(),
+            ["addon"] = new CustomItemInfo { fullName = "测试背包", description = "收纳材料" }
+        };
+        int Sync() => ItemLessons.Sync(items, language, courses, errors.Add);
+        int added = Sync();
+        if (errors.Count > 0) throw new Exception(string.Join("; ", errors));
+        Expect(added == 1 && ItemLessons.Ids.SequenceEqual(new[] { "addon" }) && language["tutitem.existing"] == "existing guide", "skip native bandage and existing tutorial entries");
+        Expect(courses.Count == originalCount + 1 && courses.Last().type == typeof(ItemGuideCourse) &&
+            Locale.GetOther(courses.Last().localeName) == "物品教程" && Locale.GetTutorial(ItemLessons.Prefix + "addon") == "收纳材料", "game course registry and Locale.GetTutorial resolve new item");
+        items.Add("late", new CustomItemInfo { fullName = "新物品" });
+        Expect(Sync() == 1 && Sync() == 0 && courses.Count == originalCount + 1 && ItemLessons.Ids.Contains("late"), "late item added once without duplicate courses");
+        Expect(ItemLessons.Details("addon", items["addon"], Array.Empty<Recipe>()).Contains("收纳材料"), "lesson displays registered item instructions");
     }
 
     private static void Items(string path)
@@ -183,5 +249,12 @@ internal static class Smoke
         catalog.Load(Recipes.recipes, errors.Add);
         Expect(errors.Count == 0 && catalog.Entries.Single(e => e.Key == entry.Key).Target.result.amount == amount + 1,
             "saved change follows original recipe across reordering: " + string.Join(";", errors));
+        int before = catalog.Entries.Count;
+        var late = new Recipe { result = new RecipeResult { id = "newitem" }, items = new List<RecipeItem> { new RecipeItem { specific = true, specificId = "rope" } } };
+        Item.GlobalItems["newitem"] = new ItemInfo { fullName = "新增物品" };
+        Recipes.recipes.Add(late);
+        catalog.Load(Recipes.recipes, errors.Add);
+        catalog.Load(Recipes.recipes, errors.Add);
+        Expect(catalog.Entries.Count == before + 1 && File.Exists(Path.Combine(root, "配方", "原版", "新增物品.json")), "late recipe generated once without re-keying existing edits");
     }
 }

@@ -10,6 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\src\ConfigTree.cs;..\src\LiveFiles.cs" />
+    <Compile Include="..\src\ItemLessons.cs;..\src\ItemGuideCourse.cs" />
+    <Reference Include="$(Managed)\UnityEngine.IMGUIModule.dll;$(Managed)\UnityEngine.TextRenderingModule.dll;$(Managed)\UnityEngine.UIModule.dll;$(Managed)\UnityEngine.UI.dll;$(Managed)\Unity.TextMeshPro.dll" />
     <Compile Include="..\src\JsonCatalog.cs;..\src\RecipeCatalog.cs;..\src\ItemCatalog.cs;..\src\ModSettings.cs" />
     <Reference Include="$(Bep)\core\BepInEx.dll;$(Bep)\core\0Harmony.dll;$(Bep)\plugins\CUCoreLib.dll" />
     <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\Newtonsoft.Json.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll" />

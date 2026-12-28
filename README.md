@@ -1,16 +1,20 @@
-# 物品与配方 · Modify Item Attributes 1.1.0
+# 物品与配方 · Modify Item Attributes 1.2.0
 
 适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将 `ModifyItemAttributes.dll` 放入 `BepInEx/plugins/ModifyItemAttributes/`，完全退出并重新启动游戏。
 
 ## 第一次使用
 
-启动时检查配置目录并从 1.0 的 `items.json`、`recipes.json` 补齐缺失条目，保留旧表作备份。进入世界时读取 CCL 和可选的 LibRecipeConfig 初始化后的实际数据，先检查单项文件，有配置就应用，没有就生成。全新安装需进入世界一次，游戏才建立完整物品表和配方表。
+配置固定在实际加载的 `ModifyItemAttributes.dll` 旁边。进入世界后，先取得 CCL 和可选的 LibRecipeConfig 初始化后的游戏物品与配方，再检查单项文件，存在则读取应用，缺失则生成。新安装需进入世界一次；运行中追加的物品、配方也会定期检查。1.2 不再从 `BepInEx/config` 加载配置。旧版升级可将原有的「属性」「配方」文件夹复制到插件目录，不要覆盖已编辑的同名文件。
 
-- `BepInEx/config/ModifyItemAttributes/属性/<Mod 名>/<物品名>.json`：每个文件直接存一件物品的属性。同名时用 ID 区分。
-- `BepInEx/config/ModifyItemAttributes/配方/<Mod 名>/<产物名>.json`：同一来源和产物的多种做法放在一起，按产物 ID 加原配方指纹区分。同配方重排不影响匹配。原 Mod 更新配方内容后会产生新键，请对照后迁移修改。
-- 无 CCL 来源的数据放在 `原版` 文件夹，缺少名称时使用 ID。修改新版分项文件即可，旧表不会覆盖已存在的条目。
+- `BepInEx/plugins/ModifyItemAttributes/属性/<Mod 名>/<物品名>.json`：每个文件直接存一件物品的属性。同名时用 ID 区分。
+- `BepInEx/plugins/ModifyItemAttributes/配方/<Mod 名>/<产物名>.json`：同一来源和产物的多种做法放在一起，按产物 ID 加原配方指纹区分。同配方重排不影响匹配。原 Mod 更新配方内容后会产生新键，请对照后迁移修改。
+- 无 CCL 来源的数据放在 `原版` 文件夹，缺少名称时使用 ID。没有制作配方的物品只有属性文件。
 
 `mod` 优先显示 CCL 所记录的所有者在 BepInEx 中的名称，查不到名称时使用所有者 GUID；CCL 没有记录所有者时，直接显示物品或产物 ID。`modId` 为所有者 GUID，没有时为 `null`。不要修改外层键、物品 `id`、来源或显示名称。
+
+## 游戏教程 → 物品教程
+
+在原生教程选课页选择「物品教程」，按名称或 ID 搜索。原生课程直接引用的物品和已有对应教程词条的物品会跳过；其余按物品 ID 自动补录，重复扫描不会重复添加。页面使用游戏物品说明、当前重量、穿戴条件、腐坏时间及可用配方。运行时生成，不写入原版语言文件，不更改通关记录。此功能不需要打开调试开关，进入课程仍遵循游戏本身的角色限制。
 
 ## 从背包编辑配方
 
