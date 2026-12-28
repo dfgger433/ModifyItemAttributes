@@ -9,10 +9,11 @@ namespace ModifyItemAttributes;
 // Folder and file labels are for humans. Identity stays in the JSON even after a translation changes.
 internal sealed class ConfigTree
 {
-    internal const string Attributes = "属性", Formulas = "配方";
+    internal const string Attributes = "Attributes", Formulas = "Recipes";
     private readonly string root;
     private readonly Dictionary<string, string> paths = new(StringComparer.Ordinal);
     private readonly HashSet<string> used = new(StringComparer.OrdinalIgnoreCase);
+    internal readonly Dictionary<string, ItemRow> Products = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Regex Markup = new("<[^>]*>|[\\x00-\\x1f\\\\/:*?\"<>|]", RegexOptions.Compiled);
     private static readonly Regex Fingerprint = new(":[0-9a-fA-F]{24}(:[0-9]+)?$");
 
@@ -29,6 +30,12 @@ internal sealed class ConfigTree
         foreach (string kind in new[] { Attributes, Formulas })
         {
             string dir = Path.Combine(root, kind);
+            string legacy = Path.Combine(root, kind == Attributes ? "属性" : "配方");
+            if (Directory.Exists(legacy))
+            {
+                if (!Directory.Exists(dir)) Directory.Move(legacy, dir);
+                else warn($"{legacy} 和 {dir} 同时存在，仅使用英文目录；请核对旧文件后手动合并。");
+            }
             Directory.CreateDirectory(dir);
             foreach (var path in Directory.EnumerateFiles(dir, "*.json", SearchOption.AllDirectories))
             {
@@ -39,7 +46,7 @@ internal sealed class ConfigTree
                     if (kind == Attributes)
                     {
                         var data = new JsonCatalog<ItemRow>(path, "item").GetOrAdd("item", null);
-                        if (!string.IsNullOrEmpty(data.Id)) paths[Identity(kind, data.Id, null)] = path;
+                        if (!string.IsNullOrEmpty(data.Id)) RegisterItem(data, path);
                     }
                     else
                     {
@@ -84,7 +91,19 @@ internal sealed class ConfigTree
         return paths[identity] = path;
     }
 
-    internal string ItemPath(ItemRow row) => Resolve(Attributes, row.Id, row.Name, row.ModId, row.Mod);
+    private string RegisterItem(ItemRow row, string attributePath)
+    {
+        paths[Identity(Attributes, row.Id, null)] = attributePath;
+        string suffix = attributePath.Substring(Path.Combine(root, Attributes).Length + 1);
+        string recipePath = Path.Combine(root, Formulas, suffix);
+        Products[recipePath] = row;
+        string key = Identity(Formulas, row.Id, row.ModId);
+        if (!paths.ContainsKey(key)) paths[key] = recipePath;
+        used.Add(recipePath);
+        return attributePath;
+    }
+
+    internal string ItemPath(ItemRow row) => RegisterItem(row, Resolve(Attributes, row.Id, row.Name, row.ModId, row.Mod));
     internal string RecipePath(string key, string name, RecipeRow row) => Resolve(Formulas, OriginalId(key), name, row.ModId, row.Mod);
 
     // Import v1 only into missing files/keys. Never modify source files or overwrite an edited split file.

@@ -31,6 +31,7 @@ internal static class Smoke
         try
         {
             if (args.Length == 2 && args[0] == "--migrate") Migrate(Path.GetFullPath(args[1]));
+            else if (args.Length == 2 && args[0] == "--upgrade-folders") UpgradeFolders(Path.GetFullPath(args[1]));
             else if (args.Length == 2 && args[0] == "--verify-installed") VerifyInstalled(Path.GetFullPath(args[1]));
             else Run();
             return 0;
@@ -47,27 +48,63 @@ internal static class Smoke
         }
     }
 
+    private static void UpgradeFolders(string dll)
+    {
+        if (!File.Exists(dll) || Path.GetFileName(dll) != "ModifyItemAttributes.dll") throw new FileNotFoundException(dll);
+        var errors = new List<string>();
+        var tree = new ConfigTree(ConfigTree.BesidePlugin(dll), errors.Add);
+        if (errors.Count != 0) throw new InvalidDataException(string.Join("; ", errors.Take(3)));
+        foreach (var pair in tree.Products)
+        {
+            var file = new JsonCatalog<RecipeRow>(pair.Key);
+            RecipeMarker.Ensure(file, pair.Value);
+            file.SaveIfChanged();
+        }
+        VerifyInstalled(dll);
+    }
+
     private static void VerifyInstalled(string dll)
     {
         if (!File.Exists(dll)) throw new FileNotFoundException(dll);
         string root = ConfigTree.BesidePlugin(dll);
         var items = new Dictionary<string, ItemInfo>();
+        var covered = new HashSet<string>();
+        var withRecipe = new HashSet<string>();
+        var markers = new HashSet<string>();
+        var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int recipeCount = 0, files = 0;
-        foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "属性"), "*.json", SearchOption.AllDirectories))
+        foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "Attributes"), "*.json", SearchOption.AllDirectories))
         {
             var row = new JsonCatalog<ItemRow>(path, "item").GetOrAdd("item", null);
             items.Add(row.Id, new ItemInfo { fullName = row.Name, weight = row.Weight ?? 0 });
+            expected.Add(Path.Combine(root, "Recipes", Path.GetFileName(Path.GetDirectoryName(path)), Path.GetFileName(path)), row.Id);
         }
-        foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "配方"), "*.json", SearchOption.AllDirectories))
+        foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "Recipes"), "*.json", SearchOption.AllDirectories))
         {
             var source = new JsonCatalog<RecipeRow>(path);
             files++;
+            if (source.Contains("$item"))
+            {
+                var marker = source.Raw("$item");
+                if (expected[path] != (string)marker["id"] || (bool?)marker["placeholder"] != true || marker["recipe"]?.Type != JTokenType.Null)
+                    throw new InvalidDataException(path);
+                markers.Add(expected[path]);
+                covered.Add(expected[path]);
+            }
             foreach (string key in source.Keys)
             {
-                if (string.IsNullOrWhiteSpace(source.GetOrAdd(key, null).ResultId)) throw new InvalidDataException(path);
+                var row = source.GetOrAdd(key, null);
+                if (string.IsNullOrWhiteSpace(row.ResultId)) throw new InvalidDataException(path);
+                if (!row.IsLiquid)
+                {
+                    withRecipe.Add(row.ResultId);
+                    if (expected.TryGetValue(path, out var id) && id == row.ResultId) covered.Add(id);
+                }
                 recipeCount++;
             }
         }
+        Expect(covered.SetEquals(items.Keys) && expected.Keys.All(File.Exists), $"paired item paths and IDs: {covered.Count} of {items.Count}");
+        Expect(items.Keys.Except(withRecipe).All(markers.Contains), $"no recipe: {items.Keys.Except(withRecipe).Count()}, markers: {markers.Count}, other-source matches: {markers.Count(withRecipe.Contains)}");
         Expect(items.Count > 0 && recipeCount > 0, $"installed JSON: {items.Count} items, {recipeCount} recipes in {files} files");
         var strings = new Dictionary<string, string>();
         Locale.currentLang = new Language { other = strings };
@@ -109,6 +146,7 @@ internal static class Smoke
     {
         var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cases", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        EnglishFolders(Path.Combine(dir, "upgrade"));
         TutorialTest(dir);
         var option = ModSettings.DebugOption(_ => { });
         var validate = typeof(CUCoreLib.Registries.ModOptionsRegistry).GetMethod("Validate",
@@ -119,8 +157,28 @@ internal static class Smoke
             !(bool)Property("BoolDefault") && (bool)Property("IsLocal"),
             "CCL accepts local debug option and custom tab with debug off");
         Items(Path.Combine(dir, "items.json"));
+        PlaceholderTest(Path.Combine(dir, "placeholder"));
         RecipesTest(Path.Combine(dir, "recipes.json"));
         Console.WriteLine($"{passed} checks passed");
+    }
+
+    private static void EnglishFolders(string root)
+    {
+        const string item = "{\"id\":\"pack\",\"weight\":1.25,\"custom\":true}";
+        const string recipe = "{\"pack:0123456789abcdef01234567\":{\"resultId\":\"pack\",\"amount\":3}}";
+        string name = Path.Combine("测试模组", "测试背包.json");
+        foreach (string old in new[] { "属性", "配方" })
+        {
+            Directory.CreateDirectory(Path.Combine(root, old, "测试模组"));
+            File.WriteAllText(Path.Combine(root, old, name), old == "属性" ? item : recipe);
+        }
+        var warnings = new List<string>();
+        _ = new ConfigTree(root, warnings.Add);
+        _ = new ConfigTree(root, warnings.Add);
+        Expect(File.ReadAllText(Path.Combine(root, "Attributes", name)) == item &&
+            File.ReadAllText(Path.Combine(root, "Recipes", name)) == recipe, "English migration preserves child names and JSON contents");
+        Expect(warnings.Count == 0 && Directory.GetDirectories(root).Length == 2 && !Directory.Exists(Path.Combine(root, "属性")) &&
+            !Directory.Exists(Path.Combine(root, "配方")), "reload does not recreate Chinese directories");
     }
 
     private static void TutorialTest(string dir)
@@ -132,7 +190,7 @@ internal static class Smoke
         var tree = new ConfigTree(root, errors.Add);
         var sample = new ItemRow { Id = "addon", Name = "测试背包", ModId = "addon.test", Mod = "测试模组" };
         var path = tree.ItemPath(sample);
-        Expect(path == Path.Combine(root, "属性", "测试模组", "测试背包.json") && Directory.Exists(Path.Combine(root, "配方")), "DLL sibling layout");
+        Expect(path == Path.Combine(root, "Attributes", "测试模组", "测试背包.json") && Directory.Exists(Path.Combine(root, "Recipes")), "DLL sibling layout");
         var courses = TutorialHandler.availableCourses;
         int originalCount = courses.Count;
         var language = new Dictionary<string, string> { ["tutitem.existing"] = "existing guide" };
@@ -192,6 +250,43 @@ internal static class Smoke
         Reject<JsonReaderException>(() => new JsonCatalog<ItemRow>(path), "reject duplicate keys");
         File.WriteAllText(path, "{");
         Reject<JsonReaderException>(() => new JsonCatalog<ItemRow>(path), "reject broken files");
+    }
+
+    private static void PlaceholderTest(string root)
+    {
+        var errors = new List<string>();
+        var tree = new ConfigTree(root, errors.Add);
+        Item.GlobalItems = new Dictionary<string, ItemInfo> { ["milk"] = new ItemInfo { fullName = "牛奶盒" } };
+        var row = ItemRow.Capture("milk", Item.GlobalItems["milk"], null, "milk", null);
+        var attr = new JsonCatalog<ItemRow>(tree.ItemPath(row), row.Id);
+        attr.GetOrAdd(row.Id, row);
+        attr.SaveIfChanged();
+        var catalog = new RecipeCatalog(tree);
+        Recipes.recipes = new List<Recipe>();
+        catalog.Load(Recipes.recipes, errors.Add);
+        var slot = catalog.Display.Single();
+        var path = Path.Combine(root, "Recipes", "原版", "牛奶盒.json");
+        var marker = JObject.Parse(File.ReadAllText(path));
+        Expect(slot.Path == path && slot.Target == null && catalog.Entries.Count == 0 && Recipes.recipes.Count == 0 &&
+            (string)marker["$item"]["id"] == "milk" && marker["$item"]["recipe"].Type == JTokenType.Null, "placeholder is searchable but never craftable");
+        Reject<InvalidDataException>(() => catalog.Save(slot, new RecipeRow()), "cannot save an empty slot as a recipe");
+        marker["$item"]["note"] = "测试备注";
+        File.WriteAllText(path, marker.ToString());
+        catalog.Refresh(path);
+        Expect(catalog.Paths.Contains(path) && slot.Search.Contains("测试备注") && Recipes.recipes.Count == 0, "placeholder note hot reload");
+        var milk = new Recipe { result = new RecipeResult { id = "milk", isLiquid = true }, items = new List<RecipeItem>() };
+        Recipes.recipes.Add(milk);
+        catalog.Load(Recipes.recipes, errors.Add);
+        Expect(catalog.Display.Count() == 2 && catalog.Entries.Count == 1 && catalog.Entries.Single().Target == milk,
+            "same-ID liquid coexists with non-craftable item placeholder");
+        Recipes.recipes.Add(new Recipe { result = new RecipeResult { id = "milk" }, items = new List<RecipeItem>() });
+        catalog.Load(Recipes.recipes, errors.Add);
+        var updated = new JsonCatalog<RecipeRow>(path);
+        Expect(errors.Count == 0 && !updated.Contains("$item") && updated.Keys.Count() == 2 && catalog.Display.All(e => e.Target != null),
+            "late registration replaces only the placeholder");
+        var again = new RecipeCatalog(new ConfigTree(root, errors.Add));
+        again.Load(Recipes.recipes, errors.Add);
+        Expect(errors.Count == 0 && again.Display.Count() == 2 && again.Paths.Single() == path, "no duplicate markers or paths after restart");
     }
 
     private static void RecipesTest(string path)
@@ -255,6 +350,6 @@ internal static class Smoke
         Recipes.recipes.Add(late);
         catalog.Load(Recipes.recipes, errors.Add);
         catalog.Load(Recipes.recipes, errors.Add);
-        Expect(catalog.Entries.Count == before + 1 && File.Exists(Path.Combine(root, "配方", "原版", "新增物品.json")), "late recipe generated once without re-keying existing edits");
+        Expect(catalog.Entries.Count == before + 1 && File.Exists(Path.Combine(root, "Recipes", "原版", "新增物品.json")), "late recipe generated once without re-keying existing edits");
     }
 }

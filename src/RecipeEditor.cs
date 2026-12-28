@@ -49,6 +49,13 @@ internal sealed class RecipeEditor : IDisposable
     internal void Refreshed(string path, string status, bool failed)
     {
         Filter();
+        if (selected?.Product != null && !catalog.Display.Contains(selected))
+        {
+            string id = selected.Product.Id;
+            var real = catalog.Entries.FirstOrDefault(e => !e.Target.result.isLiquid && e.Target.result.id == id);
+            if (real != null) Choose(real, false);
+            else selected = null;
+        }
         if (selected != null && (path == null || selected.Path == path))
         {
             if (dirty)
@@ -74,7 +81,7 @@ internal sealed class RecipeEditor : IDisposable
     {
         matches.Clear();
         if (catalog != null)
-            matches.AddRange(catalog.Entries.Where(e => e.Search.IndexOf(query.Trim(), StringComparison.OrdinalIgnoreCase) >= 0));
+            matches.AddRange(catalog.Display.Where(e => e.Search.IndexOf(query.Trim(), StringComparison.OrdinalIgnoreCase) >= 0));
     }
 
     private void Styles()
@@ -146,7 +153,7 @@ internal sealed class RecipeEditor : IDisposable
     {
         if (focus) GUI.FocusControl(null);
         selected = entry;
-        draft = entry.Snapshot();
+        draft = entry.Target == null ? null : entry.Snapshot();
         numbers.Clear();
         materialScroll = Vector2.zero;
         dirty = confirm = error = conflict = false;
@@ -193,7 +200,8 @@ internal sealed class RecipeEditor : IDisposable
                 return;
             }
             DrawList();
-            if (selected != null) DrawForm();
+            if (selected?.Product != null) DrawPlaceholder();
+            else if (selected != null) DrawForm();
             else Label(349, 85, 700, "当前世界尚无可用配方。", Ink);
         }
         finally { GUI.matrix = matrix; GUI.depth = depth; }
@@ -202,7 +210,7 @@ internal sealed class RecipeEditor : IDisposable
     private void DrawList()
     {
         Fill(new Rect(12, 59, 301, 613), Tray);
-        Label(20, 64, 282, $"产物 / 材料 / Mod   ·   {matches.Count} 条", Blue, caption);
+        Label(20, 64, 282, $"物品 / 材料 / Mod   ·   {matches.Count} 条", Blue, caption);
         string next = Field(21, 95, 229, query, false);
         if (Button(255, 94, 48, "清空")) next = "";
         if (next != query) { query = next; Filter(); listScroll = Vector2.zero; }
@@ -217,7 +225,8 @@ internal sealed class RecipeEditor : IDisposable
             if (entry == selected || rect.Contains(Event.current.mousePosition)) Fill(rect, Ground);
             if (entry == selected) Fill(new Rect(0, y, 4, 58), Lilac);
             Label(10, y + 2, 250, entry.Title, Ink);
-            Label(10, y + 27, 250, $"#{entry.Target.index}   {entry.Original.Mod}", Blue, caption);
+            Label(10, y + 27, 250, entry.Product == null ? $"#{entry.Target.index}   {entry.Original.Mod}" :
+                "暂无配方   " + entry.Product.Mod, Blue, caption);
             if (GUI.Button(rect, GUIContent.none, GUIStyle.none) && entry != selected)
             {
                 if (!dirty || confirm) Choose(entry);
@@ -225,6 +234,17 @@ internal sealed class RecipeEditor : IDisposable
             }
         }
         GUI.EndScrollView();
+    }
+
+    private void DrawPlaceholder()
+    {
+        var item = selected.Product;
+        Label(335, 80, 705, selected.Title, Ink, title);
+        Label(335, 125, 705, item.Id + "   /   " + item.Mod, Blue);
+        Label(335, 190, 705, "暂无配方", Lilac, title);
+        Label(335, 230, 705, "此文件只作占位，不会添加制作配方。注册真实配方后会自动显示。", Ink);
+        Label(335, 275, 705, "备注：" + (string.IsNullOrEmpty(selected.Note) ? "可在 JSON 的 note 中填写" : selected.Note), Blue);
+        Label(335, 601, 720, message, error ? Warning : Lilac);
     }
 
     private void DrawForm()

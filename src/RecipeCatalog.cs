@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CUCoreLib.Registries;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace ModifyItemAttributes;
 
@@ -105,9 +106,35 @@ internal sealed class RecipeRow
     }
 }
 
+// A reserved metadata property, never a Recipe, even in a file with same-ID liquid recipes.
+internal static class RecipeMarker
+{
+    internal static void Ensure(JsonCatalog<RecipeRow> file, ItemRow product)
+    {
+        if (file.Keys.Any(key => (bool?)file.Raw(key)["isLiquid"] != true && (string)file.Raw(key)["resultId"] == product.Id))
+        {
+            file.RemoveMarker();
+            return;
+        }
+        if (!file.Contains("$item"))
+            file.Seed("$item", new JObject
+            {
+                ["id"] = product.Id, ["name"] = product.Name, ["mod"] = product.Mod, ["modId"] = product.ModId,
+                ["placeholder"] = true, ["recipe"] = null, ["note"] = null
+            });
+        var marker = file.Raw("$item");
+        Check.Require((string)marker?["id"] == product.Id && (bool?)marker?["placeholder"] == true &&
+            marker["recipe"]?.Type == JTokenType.Null, "无效的物品占位标记：" + product.Id);
+        Check.Require(marker["note"] == null || marker["note"].Type == JTokenType.Null || marker["note"].Type == JTokenType.String,
+            "占位备注必须是字符串或 null。");
+    }
+}
+
 internal sealed class RecipeEntry
 {
     internal string Key, Title, Search, Path;
+    internal ItemRow Product;
+    internal string Note;
     internal Recipe Target;
     internal RecipeRow Original;
     internal RecipeRow Snapshot() => RecipeRow.Capture(Target, Original.ModId, Original.Mod);
@@ -125,6 +152,9 @@ internal sealed class RecipeEntry
 internal sealed class RecipeCatalog
 {
     internal readonly List<RecipeEntry> Entries = new();
+    private readonly Dictionary<string, RecipeEntry> empty = new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<RecipeEntry> Display => Entries.Concat(empty.Values);
+    private readonly HashSet<string> craftable = new(StringComparer.Ordinal);
     private readonly HashSet<string> qualities = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonCatalog<RecipeRow>> files = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<RecipeEntry>> groups = new(StringComparer.OrdinalIgnoreCase);
@@ -164,9 +194,38 @@ internal sealed class RecipeCatalog
             if (!groups.TryGetValue(path, out var group)) groups[path] = group = new List<RecipeEntry>();
             group.Add(entry);
         }
+        foreach (var product in tree.Products)
+        {
+            if (groups.ContainsKey(product.Key)) continue;
+            groups.Add(product.Key, new List<RecipeEntry>());
+            newPaths.Add(product.Key);
+        }
         foreach (var path in newPaths)
             try { Refresh(path, files.ContainsKey(path)); }
             catch (Exception e) { warn($"配方 {path} 未应用：{e.Message}"); }
+        UpdateAvailability();
+    }
+
+    private void UpdateAvailability()
+    {
+        craftable.Clear();
+        foreach (var entry in Entries)
+            if (!entry.Target.result.isLiquid) craftable.Add(entry.Target.result.id);
+        foreach (var slot in tree.Products)
+        {
+            var product = slot.Value;
+            if (!Item.GlobalItems.ContainsKey(product.Id) || craftable.Contains(product.Id)) { empty.Remove(slot.Key); continue; }
+            if (!empty.TryGetValue(slot.Key, out var placeholder))
+                empty[slot.Key] = placeholder = new RecipeEntry { Path = slot.Key, Product = product, Title = product.Name ?? product.Id };
+            UpdateNote(placeholder);
+        }
+    }
+
+    private void UpdateNote(RecipeEntry slot)
+    {
+        slot.Note = files.TryGetValue(slot.Path, out var file) && file.Contains("$item")
+            ? (string)file.Raw("$item")["note"] : null;
+        slot.Search = string.Join(" ", slot.Title, slot.Product.Id, slot.Product.Mod, slot.Product.ModId, slot.Note, "暂无配方");
     }
 
     internal void Refresh(string path, bool hot = true)
@@ -181,21 +240,26 @@ internal sealed class RecipeCatalog
             if (JsonConvert.SerializeObject(row) != JsonConvert.SerializeObject(baseline))
                 pending.Add(row.Prepare(entry.Target, Exists, qualities.Contains));
         }
+        if (tree.Products.TryGetValue(path, out var product)) RecipeMarker.Ensure(file, product);
         file.SaveIfChanged();
         foreach (var apply in pending) apply();
         foreach (var entry in group) entry.UpdateLabel();
         files[path] = file;
+        if (hot && pending.Count != 0) UpdateAvailability();
+        else if (hot && empty.TryGetValue(path, out var slot)) UpdateNote(slot);
     }
 
     private static bool Exists(string id, bool liquid) => liquid ? Liquids.Registry?.ContainsKey(id) == true : Item.GlobalItems.ContainsKey(id);
 
     internal void Save(RecipeEntry entry, RecipeRow row)
     {
+        Check.Require(entry?.Target != null, "占位文件不是制作配方。");
         Check.Require(Recipes.recipes.Contains(entry.Target), "配方表已刷新，请重新进入世界。");
         var apply = row.Prepare(entry.Target, Exists, qualities.Contains);
         Check.Require(files.TryGetValue(entry.Path, out var file), "请先修复此配方文件并热重载。");
         file.SaveRow(entry.Key, row);
         apply();
         entry.UpdateLabel();
+        UpdateAvailability();
     }
 }

@@ -12,7 +12,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.2.0")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.2.1")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [HarmonyPatch]
@@ -112,10 +112,10 @@ public sealed class Plugin : BaseUnityPlugin
             foreach (var pair in added) known[pair.Key] = pair.Value;
         }
         bool moreRecipes = Recipes.recipes != null && Recipes.recipes.Count > recipeCount;
-        if (moreRecipes)
+        if (moreRecipes || added.Length != 0)
         {
             recipes.Load(Recipes.recipes.ToArray(), Logger.LogWarning);
-            editor.Refreshed("", "已补充新增配方。", false);
+            editor.Refreshed("", "已检查新增物品与配方。", false);
         }
         recipeCount = Recipes.recipes?.Count ?? 0;
         if (added.Length != 0 || moreRecipes) live.Track(items.Paths.Concat(recipes.Paths));

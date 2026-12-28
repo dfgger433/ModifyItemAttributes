@@ -27,7 +27,8 @@ internal sealed class JsonCatalog<T> where T : class
 
     private readonly string singleKey;
     internal string PathName => path;
-    internal IEnumerable<string> Keys { get { foreach (var p in rows.Properties()) yield return p.Name; } }
+    internal IEnumerable<string> Keys { get { foreach (var p in rows.Properties()) if (p.Name != "$item") yield return p.Name; } }
+    internal void RemoveMarker() { if (rows.Remove("$item")) changed = true; }
     internal bool Contains(string key) => rows.Property(key, StringComparison.Ordinal) != null;
     internal JObject Raw(string key) => (JObject)rows[key];
     internal void Seed(string key, JObject source)
