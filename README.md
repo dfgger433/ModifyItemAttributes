@@ -1,4 +1,4 @@
-# 物品与配方 · Modify Item Attributes 1.2.1
+# 物品与配方 · Modify Item Attributes 1.3.0
 
 适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将 `ModifyItemAttributes.dll` 放入 `BepInEx/plugins/ModifyItemAttributes/`，完全退出并重新启动游戏。
 
@@ -45,7 +45,16 @@
 | `liquidCapacity` | 已有液体容器的液体容量，与背包容量独立 |
 | `value`、`untradeable`、`combineable` | 价值、禁止交易、可合并 |
 
-如果其他 Mod 或游戏逻辑在运行时动态改写同一数值（如电池驱动的容器），以最后写入的值为准。配置是本地的，未实现联机自动同步。
+如果其他 Mod 或游戏逻辑在运行时动态改写同一数值（如电池驱动的容器），以最后写入的值为准。
+
+## Casualties Together 联机
+
+适配本机 [Casualties Together](https://github.com/creaturefeaturelarry/casualties-together) 5.5.11 与 CCL 1.2.1。房主和加入者均需安装相同版本的本插件，并保持物品、配方 Mod 及其加载顺序一致。单机不要求安装 Together。
+
+- 单机、房主和专用服务端加载本地 JSON。加入者通过 CCL 可靠消息取得房主生效值，入房和后加入均请求当前快照。配置只在内存中生效，客户端不应用自己的配置、不写入房主配置，联机中隐藏编辑入口；离开房间后恢复本地值。
+- 房主保存、热重载或新增内容会通知客户端更新。客户端每 8 秒复核一次版本，漏收通知会重新获取。占位元数据和本地备注不参与联机制作。
+- 未连接、未收到快照、协议或物品组件不匹配、配方定义或顺序不匹配时，安装本插件的客户端会提示并暂停制作。请核对双方版本、依赖、Mod 和加载顺序。插件不能强制未安装它的玩家同步，也不会自动安装缺失的 Mod。
+- 联机验收：两端使用不同的本地重量和产量，加入后核对房主值并实际制作；在房主侧保存后重新检查，再让新玩家加入；断开后确认本地 JSON 未被覆盖。离线测试会模拟该消息流程，但不能替代真实双机联调。
 
 ## 恢复与验证
 

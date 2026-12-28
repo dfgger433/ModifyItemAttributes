@@ -52,6 +52,7 @@ internal static class Smoke
     {
         if (!File.Exists(dll) || Path.GetFileName(dll) != "ModifyItemAttributes.dll") throw new FileNotFoundException(dll);
         var errors = new List<string>();
+        ConfigTree.UpgradeExisting(ConfigTree.BesidePlugin(dll), errors.Add);
         var tree = new ConfigTree(ConfigTree.BesidePlugin(dll), errors.Add);
         if (errors.Count != 0) throw new InvalidDataException(string.Join("; ", errors.Take(3)));
         foreach (var pair in tree.Products)
@@ -71,12 +72,20 @@ internal static class Smoke
         var covered = new HashSet<string>();
         var withRecipe = new HashSet<string>();
         var markers = new HashSet<string>();
+        var allRows = new List<RecipeRow>();
         var expected = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int recipeCount = 0, files = 0;
         foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "Attributes"), "*.json", SearchOption.AllDirectories))
         {
             var row = new JsonCatalog<ItemRow>(path, "item").GetOrAdd("item", null);
-            items.Add(row.Id, new ItemInfo { fullName = row.Name, weight = row.Weight ?? 0 });
+            var info = new CustomItemInfo();
+            if (row.Capacity.HasValue)
+                info.Container = new ContainerProperties { Capacity = row.Capacity.Value, MaxWeightPerItem = row.MaxWeightPerItem.Value,
+                    EncumbranceReduction = 1f - row.EncumbranceReductionPercent.Value / 100f };
+            ((ItemInfo)info).fullName = row.Name;
+            ((LiquidItemInfo)info).capacity = row.LiquidCapacity ?? 0;
+            row.Apply(info, row);
+            items.Add(row.Id, info);
             expected.Add(Path.Combine(root, "Recipes", Path.GetFileName(Path.GetDirectoryName(path)), Path.GetFileName(path)), row.Id);
         }
         foreach (string path in Directory.EnumerateFiles(Path.Combine(root, "Recipes"), "*.json", SearchOption.AllDirectories))
@@ -94,6 +103,7 @@ internal static class Smoke
             foreach (string key in source.Keys)
             {
                 var row = source.GetOrAdd(key, null);
+                allRows.Add(row);
                 if (string.IsNullOrWhiteSpace(row.ResultId)) throw new InvalidDataException(path);
                 if (!row.IsLiquid)
                 {
@@ -116,6 +126,25 @@ internal static class Smoke
             $"native courses + empty test language: {items.Count - added} already covered, {added} generated and resolved");
         Expect(ItemLessons.Sync(items, strings, courses, warnings.Add) == 0 && courses.Count(c => c.type == typeof(ItemGuideCourse)) == 1,
             "second scan: zero duplicates and one guide course");
+        Item.GlobalItems = items;
+        Recipes.recipes = new List<Recipe>();
+        Liquids.Registry = new Dictionary<string, LiquidType>();
+        foreach (var row in allRows)
+        {
+            if (row.IsLiquid) Liquids.Registry[row.ResultId] = default;
+            foreach (var mat in row.Ingredients.Where(m => m.IsLiquid && m.ItemId != null)) Liquids.Registry[mat.ItemId] = default;
+            var recipe = new Recipe { index = Recipes.recipes.Count, category = Enum.Parse<Recipes.RecipeCategory>(row.Category) };
+            row.Prepare(recipe, (_, _) => true, _ => true)();
+            Recipes.recipes.Add(recipe);
+        }
+        var catalog = new RecipeCatalog(null);
+        catalog.BindRemote(Recipes.recipes);
+        var defs = new ItemCatalog();
+        var packet = RoomState.Capture(defs, catalog, "full-test", 1);
+        var encoded = JsonConvert.SerializeObject(packet);
+        JsonConvert.DeserializeObject<RoomState>(encoded).Apply(defs, catalog);
+        Expect(Recipes.recipes.Count == recipeCount && JsonConvert.SerializeObject(RoomState.Capture(defs, catalog, "full-test", 1)) == encoded,
+            "complete installed data round-trips without adding placeholder recipes");
     }
 
     private static void Migrate(string dir)
@@ -159,6 +188,7 @@ internal static class Smoke
         Items(Path.Combine(dir, "items.json"));
         PlaceholderTest(Path.Combine(dir, "placeholder"));
         RecipesTest(Path.Combine(dir, "recipes.json"));
+        RoomTest();
         Console.WriteLine($"{passed} checks passed");
     }
 
@@ -209,6 +239,88 @@ internal static class Smoke
         items.Add("late", new CustomItemInfo { fullName = "新物品" });
         Expect(Sync() == 1 && Sync() == 0 && courses.Count == originalCount + 1 && ItemLessons.Ids.Contains("late"), "late item added once without duplicate courses");
         Expect(ItemLessons.Details("addon", items["addon"], Array.Empty<Recipe>()).Contains("收纳材料"), "lesson displays registered item instructions");
+    }
+
+    private static void RoomTest()
+    {
+        var hostInfo = new CustomItemInfo { Container = new ContainerProperties { Capacity = 72, MaxWeightPerItem = 13, EncumbranceReduction = .25f } };
+        ((ItemInfo)hostInfo).weight = 3;
+        var items = new ItemCatalog();
+        Item.GlobalItems = new Dictionary<string, ItemInfo> { ["bag"] = hostInfo, ["rope"] = new ItemInfo { weight = 0.5f } };
+        Recipe NewRecipe() => new Recipe { index = 0, items = new List<RecipeItem> { new RecipeItem(.5f) { specific = true, specificId = "rope" } }, result = new RecipeResult { id = "bag" } };
+        Recipes.recipes = new List<Recipe> { NewRecipe() };
+        var host = new RecipeCatalog(null);
+        host.BindRemote(Recipes.recipes);
+        Recipes.recipes[0].result.amount = 5;
+        Recipes.recipes[0].items[0].minimumCondition = .2f;
+        var packet = JObject.FromObject(RoomState.Capture(items, host, "test-room", 1));
+        var clientInfo = new CustomItemInfo { Container = new ContainerProperties { Capacity = 5, MaxWeightPerItem = 1, EncumbranceReduction = 1f } };
+        Item.GlobalItems["bag"] = clientInfo;
+        Recipes.recipes = new List<Recipe> { NewRecipe() };
+        var client = new RecipeCatalog(null);
+        client.BindRemote(Recipes.recipes);
+        var local = RoomState.Capture(items, client, "local", 1);
+        var snapshot = JObject.Parse(packet.ToString()).ToObject<RoomState>();
+        snapshot.Apply(items, client);
+        Expect(Recipes.recipes[0].result.amount == 5 && Recipes.recipes[0].items[0].minimumCondition == .2f &&
+            ((ItemInfo)clientInfo).weight == 3 && clientInfo.Container.Capacity == 72 && clientInfo.Container.EncumbranceReduction == .25f,
+            "host state applied to client gameplay objects, including bag and material");
+        var indexMethod = typeof(CUCoreLib.Registries.RecipeRegistry).GetMethod("TryGetHostRecipeIndex", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        object[] args = { 0, (ushort)99 };
+        Expect((bool)indexMethod.Invoke(null, args) && (ushort)args[1] == 0, "CCL maps edited recipe back to host index");
+        snapshot.Revision++;
+        snapshot.Recipes[0].Amount = 9;
+        snapshot.Apply(items, client);
+        Expect(Recipes.recipes[0].result.amount == 9, "host hot edit uses stable pre-edit recipe identity");
+        snapshot.Items[0].Weight = 11;
+        snapshot.Identities[0] = "wrong";
+        Reject<InvalidDataException>(() => snapshot.Apply(items, client), "mismatched recipe definition rejected");
+        Expect(((ItemInfo)clientInfo).weight == 3, "bad snapshot does not partially apply items");
+        local.Apply(items, client);
+        RecipeOrder.Clear();
+        Expect(Recipes.recipes[0].result.amount == 1 && clientInfo.Container.Capacity == 5, "leaving room restores local data");
+        var clientRecipes = Recipes.recipes;
+        var hostRecipes = new List<Recipe> { host.Entries[0].Target };
+        JObject lastHint = null;
+        var server = new TogetherSync(Console.WriteLine, () => { }, () => false, () => true, () => true,
+            broadcast: hint => { lastHint = (JObject)hint.DeepClone(); return true; });
+        server.Bind(items, host, false);
+        bool connected = false;
+        JToken Fetch(JObject request)
+        {
+            Item.GlobalItems["bag"] = hostInfo;
+            Recipes.recipes = hostRecipes;
+            try { return JToken.Parse(server.Reply(request).ToString(Formatting.None)); }
+            finally { Item.GlobalItems["bag"] = clientInfo; Recipes.recipes = clientRecipes; }
+        }
+        TogetherSync JoiningPlayer() => new TogetherSync(Console.WriteLine, () => { }, () => true, () => false,
+            () => connected, (query, callback) => { callback(Fetch(query)); return true; });
+        var peer = JoiningPlayer();
+        peer.Bind(items, client, true);
+        peer.Tick(1);
+        Expect(peer.BlockCraft && clientRecipes[0].result.amount == 1, "not connected: no local craft before sync");
+        connected = true;
+        peer.Tick(2);
+        Expect(!peer.BlockCraft && clientRecipes[0].result.amount == 5, "join receives host state through request/response");
+        hostRecipes[0].result.amount = 7;
+        server.Modified(3);
+        server.Tick(4);
+        peer.ReceiveHint(lastHint);
+        Expect(peer.BlockCraft, "host revision invalidates client until refreshed");
+        peer.Tick(5);
+        Expect(!peer.BlockCraft && clientRecipes[0].result.amount == 7, "reliable host hint refreshes connected client");
+        peer.Restore();
+        var late = JoiningPlayer();
+        late.Bind(items, client, true);
+        late.Tick(10);
+        Expect(!late.BlockCraft && clientRecipes[0].result.amount == 7, "late join receives latest cached revision");
+        hostRecipes[0].result.amount = 8;
+        server.Modified(11);
+        late.Tick(19);
+        Expect(!late.BlockCraft && clientRecipes[0].result.amount == 8, "periodic check recovers missed broadcast");
+        late.Restore();
+        Expect(clientRecipes[0].result.amount == 1 && clientInfo.Container.Capacity == 5, "session exit restores pre-join gameplay data");
+        Expect(Fetch(new JObject { ["protocol"] = -1 })["error"] != null, "unsupported protocol rejected");
     }
 
     private static void Items(string path)
