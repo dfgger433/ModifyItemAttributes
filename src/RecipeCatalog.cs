@@ -129,16 +129,19 @@ internal sealed class RecipeCatalog
     private readonly Dictionary<string, JsonCatalog<RecipeRow>> files = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<RecipeEntry>> groups = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConfigTree tree;
+    private readonly Dictionary<string, int> duplicates = new();
+    private readonly HashSet<Recipe> known = new();
     internal IEnumerable<string> Paths => groups.Keys;
     internal RecipeCatalog(ConfigTree tree) => this.tree = tree;
 
     internal void Load(IEnumerable<Recipe> recipes, Action<string> warn)
     {
-        var duplicates = new Dictionary<string, int>();
+        var newPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var info in Item.GlobalItems.Values)
             if (info?.qualities != null) foreach (var q in info.qualities) if (q != null) qualities.Add(q.id);
         foreach (var recipe in recipes)
         {
+            if (known.Contains(recipe)) continue;
             if (recipe?.result?.id == null || recipe.items == null || recipe.items.Any(i => i == null))
             {
                 warn("跳过缺失产物或材料的配方。");
@@ -155,12 +158,14 @@ internal sealed class RecipeCatalog
             string path = tree.RecipePath(key, original.IsLiquid ? null : product?.fullName, original);
             var entry = new RecipeEntry { Key = key, Original = original, Target = recipe, Path = path };
             entry.UpdateLabel();
+            known.Add(recipe);
+            newPaths.Add(path);
             Entries.Add(entry);
             if (!groups.TryGetValue(path, out var group)) groups[path] = group = new List<RecipeEntry>();
             group.Add(entry);
         }
-        foreach (var path in Paths)
-            try { Refresh(path, false); }
+        foreach (var path in newPaths)
+            try { Refresh(path, files.ContainsKey(path)); }
             catch (Exception e) { warn($"配方 {path} 未应用：{e.Message}"); }
     }
 

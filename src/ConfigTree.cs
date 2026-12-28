@@ -16,6 +16,13 @@ internal sealed class ConfigTree
     private static readonly Regex Markup = new("<[^>]*>|[\\x00-\\x1f\\\\/:*?\"<>|]", RegexOptions.Compiled);
     private static readonly Regex Fingerprint = new(":[0-9a-fA-F]{24}(:[0-9]+)?$");
 
+    internal static string BesidePlugin(string location)
+    {
+        if (string.IsNullOrWhiteSpace(location) || !Path.IsPathRooted(location))
+            throw new InvalidDataException("无法确认插件 DLL 的绝对位置。");
+        return Path.GetDirectoryName(Path.GetFullPath(location));
+    }
+
     internal ConfigTree(string root, Action<string> warn)
     {
         this.root = root;

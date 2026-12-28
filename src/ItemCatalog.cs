@@ -120,11 +120,10 @@ internal sealed class ItemCatalog
         if (reload.TryGetValue(path, out var load)) load();
     }
 
-    internal void Load(ConfigTree tree, Action<string> warn)
+    internal void Load(ConfigTree tree, IEnumerable<KeyValuePair<string, ItemInfo>> gameItems, Action<string> warn, bool append = false)
     {
-        bags.Clear();
-        reload.Clear();
-        foreach (var pair in Item.GlobalItems.OrderBy(x => x.Key, StringComparer.Ordinal))
+        if (!append) { bags.Clear(); reload.Clear(); }
+        foreach (var pair in gameItems.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             var id = pair.Key;
             var info = pair.Value;

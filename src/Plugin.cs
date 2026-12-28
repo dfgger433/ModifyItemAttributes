@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using BepInEx;
@@ -11,7 +12,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.1.0")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.2.0")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [HarmonyPatch]
@@ -28,11 +29,16 @@ public sealed class Plugin : BaseUnityPlugin
     private RecipeCatalog recipes;
     private LiveFiles live;
     private float nextPoll;
+    private float nextItemCheck;
+    private ConfigTree tree;
+    private readonly Dictionary<string, ItemInfo> known = new(StringComparer.Ordinal);
+    private Language language;
+    private int recipeCount;
 
     private void Awake()
     {
         instance = this;
-        folder = Path.Combine(Paths.ConfigPath, "ModifyItemAttributes");
+        folder = ConfigTree.BesidePlugin(string.IsNullOrEmpty(Info.Location) ? typeof(Plugin).Assembly.Location : Info.Location);
         editor.ReloadRequested = ManualReload;
         editor.Saved = path =>
         {
@@ -42,8 +48,6 @@ public sealed class Plugin : BaseUnityPlugin
         };
         editor.Failed = ex => Logger.LogError("配方保存失败：" + ex);
         harmony.PatchAll(typeof(Plugin));
-        try { new ConfigTree(folder, Logger.LogWarning).ImportLegacy(Logger.LogWarning); }
-        catch (Exception ex) { Logger.LogError("配置目录初始化失败：" + ex); }
         var option = ModSettings.DebugOption(value => { debug = value; if (!debug) editor.Close(); });
         if (!ModOptionsRegistry.Register(option)) Logger.LogError("CCL 设置页注册失败。");
         Logger.LogInfo("物品与配方目录：" + folder);
@@ -64,16 +68,62 @@ public sealed class Plugin : BaseUnityPlugin
         recipes = null;
         try
         {
-            var tree = new ConfigTree(folder, Logger.LogWarning);
-            items.Load(tree, Logger.LogWarning);
+            // Read the game registries after CCL, before checking for individual files.
+            var gameItems = Item.GlobalItems.ToArray();
+            var gameRecipes = Recipes.recipes.ToArray();
+            known.Clear();
+            foreach (var pair in gameItems) known[pair.Key] = pair.Value;
+            tree = new ConfigTree(folder, Logger.LogWarning);
+            items.Load(tree, gameItems, Logger.LogWarning);
             Logger.LogInfo($"已扫描 {Item.GlobalItems.Count} 件物品。");
             recipes = new RecipeCatalog(tree);
-            recipes.Load(Recipes.recipes, Logger.LogWarning);
+            recipes.Load(gameRecipes, Logger.LogWarning);
+            recipeCount = gameRecipes.Length;
             editor.Bind(recipes);
             live = new LiveFiles(items.Paths.Concat(recipes.Paths));
             Logger.LogInfo($"已扫描 {recipes.Entries.Count} 条配方。");
         }
         catch (Exception ex) { Logger.LogError("配置加载失败：" + ex); }
+        SyncTutorial();
+    }
+
+    private void SyncTutorial()
+    {
+        language = Locale.currentLang;
+        try
+        {
+            if (language?.other == null || Item.GlobalItems == null) return;
+            var count = ItemLessons.Sync(Item.GlobalItems, language.other, TutorialHandler.availableCourses, Logger.LogWarning);
+            Logger.LogInfo($"物品教程：新增 {count}，可查 {ItemLessons.Ids.Length}。");
+        }
+        catch (Exception ex) { Logger.LogError("物品教程更新失败：" + ex); }
+    }
+
+    [HarmonyPatch(typeof(TutorialHandler), "Start"), HarmonyPrefix]
+    private static void BeforeTutorial() => instance?.SyncTutorial();
+
+    private void CheckForNewItems()
+    {
+        if (Item.GlobalItems == null || tree == null || recipes == null) return;
+        var added = Item.GlobalItems.Where(p => p.Value != null && (!known.TryGetValue(p.Key, out var old) || !ReferenceEquals(old, p.Value))).ToArray();
+        if (added.Length != 0)
+        {
+            items.Load(tree, added, Logger.LogWarning, true);
+            foreach (var pair in added) known[pair.Key] = pair.Value;
+        }
+        bool moreRecipes = Recipes.recipes != null && Recipes.recipes.Count > recipeCount;
+        if (moreRecipes)
+        {
+            recipes.Load(Recipes.recipes.ToArray(), Logger.LogWarning);
+            editor.Refreshed("", "已补充新增配方。", false);
+        }
+        recipeCount = Recipes.recipes?.Count ?? 0;
+        if (added.Length != 0 || moreRecipes) live.Track(items.Paths.Concat(recipes.Paths));
+        if (added.Length != 0 || language != Locale.currentLang || known.Count != Item.GlobalItems.Count)
+        {
+            foreach (var key in known.Keys.Where(id => !Item.GlobalItems.ContainsKey(id)).ToArray()) known.Remove(key);
+            SyncTutorial();
+        }
     }
 
     private void RefreshCrafting()
@@ -93,7 +143,15 @@ public sealed class Plugin : BaseUnityPlugin
     {
         if (live == null || Time.realtimeSinceStartup < nextPoll) return;
         nextPoll = Time.realtimeSinceStartup + .04f;
-        try { foreach (string path in live.Poll()) RefreshFile(path, false); }
+        try
+        {
+            foreach (string path in live.Poll()) RefreshFile(path, false);
+            if (Time.realtimeSinceStartup >= nextItemCheck)
+            {
+                nextItemCheck = Time.realtimeSinceStartup + 2f;
+                CheckForNewItems();
+            }
+        }
         catch (Exception ex) { Logger.LogWarning("检测配置更改失败：" + ex.Message); }
     }
 
@@ -137,10 +195,10 @@ public sealed class Plugin : BaseUnityPlugin
         !camera.dragItem && (!camera.tradeMenu || !camera.tradeMenu.activeSelf);
 
     [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.HandleInput)), HarmonyPrefix]
-    private static bool AllowInput(PlayerCamera __instance) => !instance || !instance.Visible(__instance) || !instance.editor.IsOpen;
+    private static bool AllowInput(PlayerCamera __instance) => !ItemGuideCourse.Active && (!instance || !instance.Visible(__instance) || !instance.editor.IsOpen);
 
     [HarmonyPatch(typeof(PlayerCamera), "HandleDragging"), HarmonyPrefix]
-    private static bool AllowDrag(PlayerCamera __instance) => !instance || !instance.Visible(__instance) || !instance.editor.CapturesMouse;
+    private static bool AllowDrag(PlayerCamera __instance) => !ItemGuideCourse.Active && (!instance || !instance.Visible(__instance) || !instance.editor.CapturesMouse);
 
     private void OnGUI()
     {

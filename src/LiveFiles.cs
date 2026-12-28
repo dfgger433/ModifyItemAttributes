@@ -10,13 +10,16 @@ internal sealed class LiveFiles
 {
     private readonly Dictionary<string, long> stamps = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> pending = new(StringComparer.OrdinalIgnoreCase);
-    private readonly string[] paths;
+    private string[] paths;
     private int cursor;
 
-    internal LiveFiles(IEnumerable<string> files)
+    internal LiveFiles(IEnumerable<string> files) => Track(files);
+
+    internal void Track(IEnumerable<string> files)
     {
         paths = files.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        foreach (var path in paths) Accept(path);
+        cursor = 0;
+        foreach (var path in paths) if (!stamps.ContainsKey(path)) Accept(path);
     }
 
     private static long Stamp(string path)
