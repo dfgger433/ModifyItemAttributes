@@ -1,19 +1,22 @@
-# 物品与配方 · Modify Item Attributes 1.0.0
+# 物品与配方 · Modify Item Attributes 1.1.0
 
 适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将 `ModifyItemAttributes.dll` 放入 `BepInEx/plugins/ModifyItemAttributes/`，完全退出并重新启动游戏。
 
 ## 第一次使用
 
-首次进入世界时，游戏才建立完整物品表和配方表。插件在 CCL 和可选的 LibRecipeConfig 初始化后读取，首次导出不改变游戏数值。以后进入世界时补充新条目，保留已有配置和暂时未启用的 Mod 条目。
+启动时检查配置目录并从 1.0 的 `items.json`、`recipes.json` 补齐缺失条目，保留旧表作备份。进入世界时读取 CCL 和可选的 LibRecipeConfig 初始化后的实际数据，先检查单项文件，有配置就应用，没有就生成。全新安装需进入世界一次，游戏才建立完整物品表和配方表。
 
-- `BepInEx/config/ModifyItemAttributes/items.json`：按物品 ID 查找并修改属性。
-- `BepInEx/config/ModifyItemAttributes/recipes.json`：按产物 ID 加原配方指纹区分多种做法。同配方重排不影响匹配。原 Mod 更新配方内容后会产生新键，请对照后迁移修改。
+- `BepInEx/config/ModifyItemAttributes/属性/<Mod 名>/<物品名>.json`：每个文件直接存一件物品的属性。同名时用 ID 区分。
+- `BepInEx/config/ModifyItemAttributes/配方/<Mod 名>/<产物名>.json`：同一来源和产物的多种做法放在一起，按产物 ID 加原配方指纹区分。同配方重排不影响匹配。原 Mod 更新配方内容后会产生新键，请对照后迁移修改。
+- 无 CCL 来源的数据放在 `原版` 文件夹，缺少名称时使用 ID。修改新版分项文件即可，旧表不会覆盖已存在的条目。
 
 `mod` 优先显示 CCL 所记录的所有者在 BepInEx 中的名称，查不到名称时使用所有者 GUID；CCL 没有记录所有者时，直接显示物品或产物 ID。`modId` 为所有者 GUID，没有时为 `null`。不要修改外层键、物品 `id`、来源或显示名称。
 
 ## 从背包编辑配方
 
-进入「设置 → 物品与配方」，打开默认关闭的「调试：背包配方编辑器」。进入世界后打开普通背包，点右上角「配置配方」。按名称、产物 ID、材料 ID、特性或来源搜索。选择一条配方，在右侧修改，点「保存并应用」。关闭窗口不会自动保存；按 Esc 可关闭编辑器。
+进入「设置 → 物品与配方」，打开默认关闭的「调试：背包配方编辑器」。进入世界后打开普通背包，点右上角「配置配方」。按名称、产物 ID、材料 ID、特性或来源搜索。选择一条配方，在右侧修改，点「保存并应用」。保存成功时显示「已保存并应用」，滚动和搜索不会把状态改回未保存。按 Esc 可关闭编辑器。
+
+在游戏运行期间修改已有分项 JSON，插件会自动检测并应用，也可以点工作台右上方「热重载」立即重读全部属性和配方。自动检测无需开启调试。遇到外部修改冲突，先记下草稿内容，再点「撤销编辑」读取最新生效值。手动更改物品和配方后无需重启游戏，首次升级 DLL 需重启一次。
 
 - 数量是正整数；普通物品状态和材料用量按 0–1 填写，例如 0.5 表示 50%。液体用量按 mL 填写。要使用两件相同材料，添加两行。
 - 点击「物品 ID」可切换到「特性 ID」，再填写特性值。`itemId` 和 `qualityId` 二选一。使用游戏内部 ID，不要填写翻译名。分类可填 Materials、Tools、Medicine、Utilities、Food 或保留原配方的扩展分类。
@@ -22,7 +25,7 @@
 
 ## 编辑物品属性
 
-退出游戏后用 UTF-8 文本编辑器修改已有条目，再启动游戏并进入世界。`null` 表示该属性没有值或不覆盖；数字 `0` 与 `false` 会保留。例：对已有背包把 `capacity` 改成 60、`maxWeightPerItem` 改成 12、`encumbranceReductionPercent` 改成 75，表示可装总重 60、单件最多 12、内容物仅计入 25% 负重。
+用 UTF-8 文本编辑器修改已有条目并保存。`null` 表示该属性没有值或不覆盖；数字 `0` 与 `false` 会保留。例：对已有背包把 `capacity` 改成 60、`maxWeightPerItem` 改成 12、`encumbranceReductionPercent` 改成 75，表示可装总重 60、单件最多 12、内容物仅计入 25% 负重。
 
 | 字段 | 用途 |
 | --- | --- |
@@ -38,6 +41,6 @@
 
 ## 恢复与验证
 
-更新已有 JSON 会保留上一版 `.bak`。外部修改冲突会阻止编辑器覆盖文件。若出现加载错误，查阅 BepInEx 日志；退出游戏、备份并移走相应 JSON 后，下次进入世界可重新生成。移走插件 DLL 并重启即可停用。
+编辑器更新已有 JSON 会保留上一版 `.bak`。遇到加载错误时检查 BepInEx 日志，修复文件后再热重载。退出游戏后移走插件 DLL 即可停用。
 
 在本项目目录运行 `dotnet build -c Release` 生成插件；`dotnet run --project tests/Smoke.csproj -c Release` 使用 .NET 10 和本机游戏程序集执行离线测试。测试数据只写到测试输出目录，不碰游戏配置和存档。

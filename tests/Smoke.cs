@@ -26,9 +26,14 @@ internal static class Smoke
         throw new Exception("Expected rejection: " + what);
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
-        try { Run(); return 0; }
+        try
+        {
+            if (args.Length == 2 && args[0] == "--migrate") Migrate(Path.GetFullPath(args[1]));
+            else Run();
+            return 0;
+        }
         catch (Exception ex)
         {
             for (; ex != null; ex = ex.InnerException)
@@ -39,6 +44,30 @@ internal static class Smoke
             }
             return 1;
         }
+    }
+
+    private static void Migrate(string dir)
+    {
+        var errors = new List<string>();
+        var tree = new ConfigTree(dir, errors.Add);
+        tree.ImportLegacy(errors.Add);
+        var index = new ConfigTree(dir, errors.Add);
+        var oldItems = new JsonCatalog<ItemRow>(Path.Combine(dir, "items.json"));
+        var oldRecipes = new JsonCatalog<RecipeRow>(Path.Combine(dir, "recipes.json"));
+        foreach (var id in oldItems.Keys)
+        {
+            var path = index.ItemPath(oldItems.GetOrAdd(id, null));
+            if (!JToken.DeepEquals(oldItems.Raw(id), new JsonCatalog<ItemRow>(path, id).Raw(id))) errors.Add(id);
+        }
+        foreach (var key in oldRecipes.Keys)
+        {
+            var path = index.RecipePath(key, null, oldRecipes.GetOrAdd(key, null));
+            if (!JToken.DeepEquals(oldRecipes.Raw(key), new JsonCatalog<RecipeRow>(path).Raw(key))) errors.Add(key);
+        }
+        Expect(errors.Count == 0, $"verified {oldItems.Keys.Count()} items and {oldRecipes.Keys.Count()} recipes: " + string.Join(";", errors.Take(5)));
+        foreach (string kind in new[] { ConfigTree.Attributes, ConfigTree.Formulas })
+            foreach (var folder in Directory.GetDirectories(Path.Combine(dir, kind)))
+                Console.WriteLine($"{kind}/{Path.GetFileName(folder)}: {Directory.GetFiles(folder, "*.json").Length}");
     }
 
     private static void Run()
@@ -116,11 +145,14 @@ internal static class Smoke
             if (data.Key() != next.Key()) throw new Exception("Mismatch: " + recipe.result.id);
         }
         Expect(all.Any(r => r.items.Any(i => i.isLiquid)) && all.Any(r => r.items.Any(i => !i.specific)), "liquid and quality recipes round-trip");
-        var catalog = new RecipeCatalog(path);
         var errors = new List<string>();
+        var root = Path.Combine(Path.GetDirectoryName(path), "split");
+        var tree = new ConfigTree(root, errors.Add);
+        var catalog = new RecipeCatalog(tree);
         catalog.Load(all, errors.Add);
-        Expect(catalog.Entries.Count == all.Count && errors.Count == 0 && JObject.Parse(File.ReadAllText(path)).Count == all.Count, "independent keys for all recipes");
+        Expect(catalog.Entries.Count == all.Count && errors.Count == 0 && catalog.Paths.Sum(p => JObject.Parse(File.ReadAllText(p)).Count) == all.Count, "independent keys for all recipes");
         var entry = catalog.Entries.First(e => !e.Target.result.isLiquid && e.Target.items.All(i => !i.isLiquid));
+        path = entry.Path;
         var draft = entry.Snapshot();
         var amount = entry.Target.result.amount;
         var index = entry.Target.index;
@@ -132,9 +164,22 @@ internal static class Smoke
         draft.Ingredients.RemoveAt(draft.Ingredients.Count - 1);
         catalog.Save(entry, draft);
         Expect(entry.Target.result.amount == amount + 1 && entry.Target.index == index && entry.Target.hasMadeBefore, "live save retains progress and index");
+        var live = new LiveFiles(catalog.Paths);
+        var disk = JObject.Parse(File.ReadAllText(path));
+        disk[entry.Key]["amount"] = amount + 20;
+        File.WriteAllText(path, disk.ToString());
+        Expect(!live.Poll(1000).Any() && live.Poll(1000).Single() == path, "debounced external change detection");
+        catalog.Refresh(path);
+        Expect(entry.Target.result.amount == amount + 20, "hot reload applies to existing game recipe");
+        File.WriteAllText(path, "{");
+        Reject<JsonReaderException>(() => catalog.Refresh(path), "bad hot reload rejected");
+        Expect(entry.Target.result.amount == amount + 20, "bad reload retains active recipe");
+        File.WriteAllText(path, disk.ToString());
+        catalog.Refresh(path);
+        catalog.Save(entry, draft);
         Recipes.SetUpRecipes();
         Recipes.recipes.Reverse();
-        catalog = new RecipeCatalog(path);
+        catalog = new RecipeCatalog(new ConfigTree(root, errors.Add));
         catalog.Load(Recipes.recipes, errors.Add);
         Expect(errors.Count == 0 && catalog.Entries.Single(e => e.Key == entry.Key).Target.result.amount == amount + 1,
             "saved change follows original recipe across reordering: " + string.Join(";", errors));
