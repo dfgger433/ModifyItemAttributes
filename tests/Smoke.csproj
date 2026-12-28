@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <OutputType>Exe</OutputType>
+    <NuGetAudit>false</NuGetAudit>
+    <GameDir Condition="'$(GameDir)' == ''">$(MSBuildThisFileDirectory)..\..\..</GameDir>
+    <Managed>$(GameDir)\CasualtiesUnknown_Data\Managed</Managed>
+    <Bep>$(GameDir)\BepInEx</Bep>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\src\JsonCatalog.cs;..\src\RecipeCatalog.cs;..\src\ItemCatalog.cs;..\src\ModSettings.cs" />
+    <Reference Include="$(Bep)\core\BepInEx.dll;$(Bep)\core\0Harmony.dll;$(Bep)\plugins\CUCoreLib.dll" />
+    <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\Newtonsoft.Json.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll" />
+  </ItemGroup>
+</Project>
