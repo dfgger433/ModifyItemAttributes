@@ -188,6 +188,7 @@ internal static class Smoke
         Items(Path.Combine(dir, "items.json"));
         PlaceholderTest(Path.Combine(dir, "placeholder"));
         RecipesTest(Path.Combine(dir, "recipes.json"));
+        MultipleVariants(Path.Combine(dir, "variants"));
         RoomTest();
         Console.WriteLine($"{passed} checks passed");
     }
@@ -239,6 +240,115 @@ internal static class Smoke
         items.Add("late", new CustomItemInfo { fullName = "新物品" });
         Expect(Sync() == 1 && Sync() == 0 && courses.Count == originalCount + 1 && ItemLessons.Ids.Contains("late"), "late item added once without duplicate courses");
         Expect(ItemLessons.Details("addon", items["addon"], Array.Empty<Recipe>()).Contains("收纳材料"), "lesson displays registered item instructions");
+    }
+
+    private static void MultipleVariants(string root)
+    {
+        var errors = new List<string>();
+        var tree = new ConfigTree(root, errors.Add);
+        Item.GlobalItems = new Dictionary<string, ItemInfo>
+        {
+            ["bag"] = new ItemInfo { fullName = "背包" }, ["rope"] = new ItemInfo { fullName = "绳子" },
+            ["fiber"] = new ItemInfo { fullName = "纤维" }, ["kit"] = new ItemInfo { fullName = "新工具" }
+        };
+        foreach (var pair in Item.GlobalItems)
+        {
+            bool addon = pair.Key == "kit";
+            var item = ItemRow.Capture(pair.Key, pair.Value, addon ? "example.addon" : null, addon ? "示例模组" : pair.Key, null);
+            var file = new JsonCatalog<ItemRow>(tree.ItemPath(item), item.Id);
+            file.GetOrAdd(item.Id, item);
+            file.SaveIfChanged();
+        }
+        Recipe Native() => new Recipe { index = 0, items = new List<RecipeItem> { new RecipeItem(.5f) { specific = true, specificId = "rope" } }, result = new RecipeResult { id = "bag" } };
+        Recipes.recipes = new List<Recipe> { Native() };
+        var catalog = new RecipeCatalog(tree);
+        catalog.Load(Recipes.recipes, errors.Add);
+        var native = catalog.Entries.Single();
+        var nativeJson = JObject.Parse(File.ReadAllText(native.Path))[native.Key];
+        var row = catalog.NewDraft(native);
+        row.Ingredients[0].ItemId = "fiber";
+        var first = catalog.Add(native, row);
+        var secondDraft = catalog.NewDraft(first);
+        secondDraft.Amount = 3;
+        var second = catalog.Add(first, secondDraft);
+        Expect(first.Key != second.Key && first.Custom && second.Custom && Recipes.recipes.Count == 3 &&
+            JToken.DeepEquals(nativeJson, JObject.Parse(File.ReadAllText(native.Path))[native.Key]), "two independent recipes added without rewriting the native row");
+        var edit = first.Snapshot();
+        native.Target.INT = 13;
+        edit.Amount = 4;
+        catalog.Save(first, edit);
+        Expect(native.Target.INT == 13 && native.Target.result.amount == 1 && first.Target.result.amount == 4 && second.Target.result.amount == 3,
+            "edit touches only the chosen variant");
+        var browser = new RecipeBrowser();
+        browser.Build(catalog, "", false);
+        Expect(browser.Rows.Count == 2 && browser.Rows.All(r => !r.Open && r.Choices == null), "default collapsed vanilla and mod headers");
+        browser.Toggle("原版");
+        browser.Build(catalog, "", false);
+        Expect(browser.Rows.Count(r => r.Choices != null) == 3 && browser.Rows.Single(r => r.Label == "背包").Count == 3,
+            "one product row for three recipes in expanded mod");
+        browser.Build(catalog, "纤维", false);
+        Expect(browser.Rows.Single(r => r.Label == "背包").Choices[0] == first, "ingredient search focuses matching recipe");
+        browser.Build(catalog, "示例模组", false);
+        Expect(browser.Rows.Count == 2 && browser.Rows[1].Label == "新工具", "search opens matching mod");
+        browser.Toggle("示例模组");
+        browser.Build(catalog, "示例模组", false);
+        Expect(browser.Rows.Count == 1 && !browser.Rows[0].Open, "matching mod can collapse during search");
+        browser.Build(catalog, "", false);
+        Expect(browser.Rows.Single(r => r.Label == "原版").Open && !browser.Rows.Single(r => r.Label == "示例模组").Open,
+            "clearing search restores normal folds");
+        var slot = catalog.Display.Single(e => e.ResultId == "kit");
+        var blank = catalog.NewDraft(slot);
+        Reject<InvalidDataException>(() => catalog.Add(slot, blank), "invalid custom draft leaves placeholder intact");
+        blank.Ingredients[0].ItemId = "rope";
+        var kit = catalog.Add(slot, blank);
+        Expect(catalog.Display.Single(e => e.ResultId == "kit") == kit && kit.Path == slot.Path, "first recipe added from placeholder");
+        catalog.SetDeleted(first, true);
+        Expect(catalog.IsDisabled(first.Target) && !catalog.Display.Contains(first) && second.Target.index == 2 &&
+            RecipeBrowser.Variants(catalog, native).Length == 2, "single deletion retains all other indices");
+        catalog.SetDeleted(kit, true);
+        Expect(catalog.Display.Single(e => e.ResultId == "kit").Product != null, "last deletion restores no-recipe view");
+        catalog.SetDeleted(kit, false);
+        var data = JObject.Parse(File.ReadAllText(native.Path));
+        data[second.Key]["amount"] = 7;
+        File.WriteAllText(native.Path, data.ToString());
+        catalog.Refresh(native.Path);
+        catalog.Refresh(native.Path);
+        Expect(catalog.Entries.Count == 4 && first.Disabled && second.Target.result.amount == 7, "hot reload updates one variant without duplication");
+        data[first.Key]["amount"] = -1;
+        data[second.Key]["amount"] = 99;
+        File.WriteAllText(native.Path, data.ToString());
+        Reject<InvalidDataException>(() => catalog.Refresh(native.Path), "invalid sibling prevents partial reload");
+        Expect(second.Target.result.amount == 7, "invalid sibling cannot alter active recipe");
+        data[first.Key]["amount"] = 4;
+        data[second.Key]["amount"] = 7;
+        File.WriteAllText(native.Path, data.ToString());
+        catalog.Refresh(native.Path);
+        var defs = new ItemCatalog();
+        var packet = RoomState.Capture(defs, catalog, "variants", 1);
+        Recipes.recipes = new List<Recipe> { Native() };
+        var client = new RecipeCatalog(null);
+        client.BindRemote(Recipes.recipes);
+        var backup = RoomState.Capture(defs, client, "backup", 1);
+        packet.Apply(defs, client);
+        packet.Apply(defs, client);
+        Expect(client.Entries.Count == 4 && client.Entries[1].Disabled && Recipes.recipes[2].result.amount == 7 &&
+            client.Entries[3].Key == kit.Key, "late join and replay keep distinct IDs and deletion state");
+        packet.Recipes[1].Disabled = false;
+        packet.Recipes[2].Amount = 8;
+        packet.Apply(defs, client);
+        Expect(!client.Entries[1].Disabled && client.Entries[1].Target.result.amount == 4 && Recipes.recipes[2].result.amount == 8,
+            "host restoration and edit synchronize independently");
+        backup.Apply(defs, client);
+        RecipeOrder.Clear();
+        Expect(Recipes.recipes.Count == 1 && Recipes.recipes[0].result.amount == 1, "disconnect removes remote-only additions");
+        Recipes.recipes = new List<Recipe> { Native() };
+        catalog = new RecipeCatalog(new ConfigTree(root, errors.Add));
+        catalog.Load(Recipes.recipes, errors.Add);
+        Expect(errors.Count == 0 && catalog.Entries.Count == 4 && catalog.Entries[1].Key == first.Key && catalog.Entries[1].Disabled &&
+            catalog.Entries[2].Target.result.amount == 7 && catalog.Entries[3].Key == kit.Key, "restart restores all variants in stable order: " + string.Join(";", errors));
+        catalog.SetDeleted(catalog.Entries[1], false);
+        catalog.SetDeleted(catalog.Entries[0], true);
+        Expect(catalog.Removed.Single().Key == native.Key && catalog.Display.Count(e => e.ResultId == "bag") == 2, "restore and remove native recipe independently");
     }
 
     private static void RoomTest()
