@@ -11,7 +11,7 @@ namespace ModifyItemAttributes;
 // The only network input is a host snapshot. It never contains paths or writes the client's files.
 internal sealed class RoomState
 {
-    public const int Protocol = 1;
+    public const int Protocol = 2;
     public int Version = Protocol;
     public string Room;
     public long Revision;
@@ -26,8 +26,8 @@ internal sealed class RoomState
         return new RoomState
         {
             Room = room, Revision = revision, Items = items.CaptureActive(),
-            Recipes = recipes.Entries.Select(e => RecipeRow.Capture(e.Target, null, null)).ToArray(),
-            Identities = recipes.Entries.Select(e => e.Original.NetworkKey()).ToArray()
+            Recipes = recipes.Entries.Select(e => e.Snapshot()).ToArray(),
+            Identities = recipes.Entries.Select(e => e.Identity).ToArray()
         };
     }
 
@@ -56,12 +56,21 @@ internal static class RecipeOrder
     {
         Check.Require(Key != null && Apply != null && ClearOrder != null, "当前 CCL 不支持联机配方索引");
         var keys = new JArray();
+        var mapped = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool duplicate = false;
         for (int i = 0; i < rows.Length; i++)
         {
-            var copy = new Recipe { category = Recipes.recipes[i].category };
+            if (rows[i].Disabled) { keys.Add(""); continue; }
+            Enum.TryParse<Recipes.RecipeCategory>(rows[i].Category, true, out var category);
+            var copy = new Recipe { category = category };
             rows[i].Prepare(copy, (_, _) => true, _ => true)();
-            keys.Add((string)Key.Invoke(null, new object[] { copy }));
+            var key = (string)Key.Invoke(null, new object[] { copy });
+            if (!mapped.Add(key)) duplicate = true;
+            keys.Add(key);
         }
+        // CCL collapses equal ingredient keys even when intelligence/category differ. Our list
+        // is in verified host order, so use Together's actual indices in that case.
+        if (duplicate) return Clear;
         var module = new JObject { ["order"] = keys };
         return () => Apply.Invoke(null, new object[] { module });
     }

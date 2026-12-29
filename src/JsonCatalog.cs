@@ -103,6 +103,19 @@ internal sealed class JsonCatalog<T> where T : class
         try { SaveIfChanged(); }
         catch { rows[key] = previous; changed = false; throw; }
     }
+
+    // Prepare an independent candidate for validation. The live file and its cache change only on commit.
+    internal JsonCatalog<T> Stage(string key, T value, bool insert)
+    {
+        var candidate = new JsonCatalog<T>(path, singleKey);
+        if (candidate.original != original) throw new IOException("文件已被外部修改，请先热重载。");
+        Check.Require(candidate.Contains(key) != insert, "配方已变更，请先热重载。");
+        var row = insert ? new JObject() : candidate.Raw(key);
+        foreach (var pair in JObject.FromObject(value, Codec)) row[pair.Key] = pair.Value;
+        if (insert) candidate.rows.Add(key, row);
+        candidate.changed = true;
+        return candidate;
+    }
 }
 
 internal static class Check

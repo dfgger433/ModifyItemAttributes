@@ -52,7 +52,7 @@ internal sealed class ConfigTree
                     {
                         var file = new JsonCatalog<RecipeRow>(path);
                         foreach (var key in file.Keys)
-                            paths[Identity(kind, OriginalId(key), (string)file.Raw(key)["modId"])] = path;
+                            if (!RecipeEntry.IsCustomKey(key)) paths[Identity(kind, OriginalId(key), (string)file.Raw(key)["modId"])] = path;
                     }
                 }
                 catch (Exception ex) { warn($"{path}：{ex.Message}"); }

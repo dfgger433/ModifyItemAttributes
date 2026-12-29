@@ -13,6 +13,7 @@ public sealed class ItemGuideCourse : TutorialCourse
     private Font font;
     private GUIStyle bodyText, heading, choice, input;
     internal static bool Active => TutorialHandler.main && TutorialHandler.main.activeCourse is ItemGuideCourse;
+    internal static Func<Recipe, bool> IsDeleted;
 
     /// <summary>提供原生课程标题键。</summary>
     /// <returns>供游戏本地化系统查找的键。</returns>
@@ -80,7 +81,7 @@ public sealed class ItemGuideCourse : TutorialCourse
             var info = Item.GlobalItems[selected];
             GUI.Label(new Rect(363, 65, 570, 34), info.fullName ?? selected, heading);
             GUI.Label(new Rect(363, 101, 570, 32), selected, bodyText);
-            string details = ItemLessons.Details(selected, info, Recipes.recipes);
+            string details = ItemLessons.Details(selected, info, Recipes.recipes.Where(r => IsDeleted?.Invoke(r) != true));
             float height = bodyText.CalcHeight(new GUIContent(details), 545) + 10;
             detailScroll = GUI.BeginScrollView(new Rect(363, 144, 575, 444), detailScroll, new Rect(0, 0, 548, height));
             GUI.Label(new Rect(0, 0, 545, height), details, bodyText);

@@ -12,7 +12,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.3.0")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.4.0")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("CasualtiesMP", BepInDependency.DependencyFlags.SoftDependency)]
@@ -42,6 +42,7 @@ public sealed class Plugin : BaseUnityPlugin
     private void Awake()
     {
         instance = this;
+        ItemGuideCourse.IsDeleted = IsDeleted;
         folder = ConfigTree.BesidePlugin(string.IsNullOrEmpty(Info.Location) ? typeof(Plugin).Assembly.Location : Info.Location);
         try { ConfigTree.UpgradeExisting(folder, Logger.LogWarning); }
         catch (Exception ex) { Logger.LogError("目录升级失败，进入世界时将重试：" + ex.Message); }
@@ -65,6 +66,9 @@ public sealed class Plugin : BaseUnityPlugin
             var click = AccessTools.Method(commit, "TryClick", new[] { typeof(PlayerCamera) });
             if (click != null) harmony.Patch(click, prefix: new HarmonyMethod(typeof(Plugin), nameof(GuardTogetherClick)));
             else Logger.LogWarning("无法找到 Together 制作提交入口，请核对 Together 版本。");
+            var handle = AccessTools.Method(commit, "HandleServer");
+            if (handle?.GetParameters().Any(p => p.Name == "recipeIndex" && p.ParameterType == typeof(ushort)) == true)
+                harmony.Patch(handle, prefix: new HarmonyMethod(typeof(Plugin), nameof(GuardServerRecipe)));
         }
         var option = ModSettings.DebugOption(value => { debug = value; if (!debug) editor.Close(); });
         if (!ModOptionsRegistry.Register(option)) Logger.LogError("CCL 设置页注册失败。");
@@ -99,7 +103,7 @@ public sealed class Plugin : BaseUnityPlugin
             recipes = new RecipeCatalog(tree);
             if (remote) recipes.BindRemote(gameRecipes);
             else recipes.Load(gameRecipes, Logger.LogWarning);
-            recipeCount = gameRecipes.Length;
+            recipeCount = Recipes.recipes.Count;
             if (!remote)
             {
                 editor.Bind(recipes);
@@ -156,8 +160,13 @@ public sealed class Plugin : BaseUnityPlugin
     {
         try
         {
+            if (Recipes.recipes != null && recipes?.Entries.Count == Recipes.recipes.Count) recipeCount = Recipes.recipes.Count;
             var camera = PlayerCamera.main;
-            if (!camera || !camera.craftingPanel || !camera.craftingPanel.activeInHierarchy) return;
+            if (!camera || Recipes.recipes == null) return;
+            if (camera.pinnedRecipe is int pinned && !UsableIndex(pinned))
+                AccessTools.PropertySetter(typeof(PlayerCamera), "pinnedRecipe")?.Invoke(camera, new object[] { null });
+            if (!camera.craftingPanel || !camera.craftingPanel.activeInHierarchy) return;
+            if (camera.selectedRecipe >= 0 && !UsableIndex(camera.selectedRecipe)) camera.selectedRecipe = -1;
             camera.RefreshRecipeList();
             if (camera.selectedRecipe >= 0 && camera.selectedRecipe < Recipes.recipes.Count)
                 camera.RefreshCurrentlySelectedRecipe();
@@ -265,9 +274,26 @@ public sealed class Plugin : BaseUnityPlugin
 
     [HarmonyPatch(typeof(PlayerCamera), "TryCraft"), HarmonyPrefix, HarmonyPriority(Priority.First)]
     [HarmonyBefore("CasualtiesMP")]
-    private static bool PermitCraft() => !instance || instance.sync == null || !instance.sync.BlockCraft;
+    private static bool PermitCraft(PlayerCamera __instance) => GuardTogetherClick(__instance);
 
-    private static bool GuardTogetherClick() => PermitCraft();
+    private static bool UsableIndex(int index) => Recipes.recipes != null && index >= 0 && index < Recipes.recipes.Count &&
+        !IsDeleted(Recipes.recipes[index]);
+
+    internal static bool IsDeleted(Recipe recipe) => instance && instance.recipes?.IsDisabled(recipe) == true;
+
+    private static bool GuardTogetherClick(PlayerCamera __0) => (!instance || instance.sync == null || !instance.sync.BlockCraft) &&
+        __0 && UsableIndex(__0.selectedRecipe);
+
+    private static bool GuardServerRecipe(ushort recipeIndex) => UsableIndex(recipeIndex);
+
+    [HarmonyPatch(typeof(Recipe), "get_visible"), HarmonyPostfix, HarmonyPriority(Priority.Last)]
+    private static void ExcludeDeleted(Recipe __instance, ref bool __result)
+    {
+        if (__result && IsDeleted(__instance)) __result = false;
+    }
+
+    [HarmonyPatch(typeof(Recipe), nameof(Recipe.TryMake)), HarmonyPrefix]
+    private static bool GuardRecipe(Recipe __instance) => !IsDeleted(__instance);
 
     private bool Visible(PlayerCamera camera) => debug && !remote && !TogetherSync.IsClient && camera && camera.body && camera.radialOpen &&
         camera.radialMenu && camera.radialMenu.gameObject.activeInHierarchy && !PauseHandler.paused &&
@@ -291,6 +317,7 @@ public sealed class Plugin : BaseUnityPlugin
     {
         harmony.UnpatchSelf();
         sync?.Restore();
+        ItemGuideCourse.IsDeleted = null;
         editor.Dispose();
         instance = null;
     }

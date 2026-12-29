@@ -53,6 +53,7 @@ internal sealed class RecipeRow
 {
     public string Mod, ModId, ResultId, Category;
     public bool IsLiquid, DontDrainResultLiquid, IsRepair, SpecialKnown;
+    public bool Disabled;
     public int Amount, Intelligence;
     public float ResultCondition;
     public List<MaterialRow> Ingredients;
@@ -119,7 +120,7 @@ internal static class RecipeMarker
 {
     internal static void Ensure(JsonCatalog<RecipeRow> file, ItemRow product)
     {
-        if (file.Keys.Any(key => (bool?)file.Raw(key)["isLiquid"] != true && (string)file.Raw(key)["resultId"] == product.Id))
+        if (file.Keys.Any(key => !RecipeEntry.IsCustomKey(key) && (bool?)file.Raw(key)["isLiquid"] != true && (string)file.Raw(key)["resultId"] == product.Id))
         {
             file.RemoveMarker();
             return;
@@ -145,7 +146,19 @@ internal sealed class RecipeEntry
     internal string Note;
     internal Recipe Target;
     internal RecipeRow Original;
-    internal RecipeRow Snapshot() => RecipeRow.Capture(Target, Original.ModId, Original.Mod);
+    internal bool Disabled;
+    internal const string Prefix = "custom:";
+    internal static bool IsCustomKey(string key) => key != null && key.StartsWith(Prefix, StringComparison.Ordinal);
+    internal bool Custom => IsCustomKey(Key);
+    internal string Identity => Custom ? Key : Original.NetworkKey();
+    internal string ResultId => Product?.Id ?? Target.result.id;
+    internal bool Liquid => Target?.result.isLiquid == true;
+    internal RecipeRow Snapshot()
+    {
+        var row = RecipeRow.Capture(Target, Original.ModId, Original.Mod);
+        row.Disabled = Disabled;
+        return row;
+    }
 
     internal void UpdateLabel()
     {
@@ -161,7 +174,23 @@ internal sealed class RecipeCatalog
 {
     internal readonly List<RecipeEntry> Entries = new();
     private readonly Dictionary<string, RecipeEntry> empty = new(StringComparer.OrdinalIgnoreCase);
-    internal IEnumerable<RecipeEntry> Display => Entries.Concat(empty.Values);
+    internal IEnumerable<RecipeEntry> Display => Entries.Where(e => !e.Disabled).Concat(empty.Values);
+    internal IEnumerable<RecipeEntry> Removed => Entries.Where(e => e.Disabled);
+    private readonly Dictionary<string, RecipeEntry> custom = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ItemRow> owners = new(StringComparer.Ordinal);
+    internal bool IsDisabled(Recipe recipe)
+    {
+        if (recipe == null) return false;
+        if (recipe.index >= 0 && recipe.index < Entries.Count && ReferenceEquals(Entries[recipe.index].Target, recipe))
+            return Entries[recipe.index].Disabled;
+        return Entries.Any(e => ReferenceEquals(e.Target, recipe) && e.Disabled);
+    }
+    internal string Owner(RecipeEntry entry)
+    {
+        if (!entry.Liquid && owners.TryGetValue(entry.ResultId, out var product))
+            return string.IsNullOrEmpty(product.ModId) ? "原版" : product.Mod ?? product.ModId;
+        return string.IsNullOrEmpty(entry.Original?.ModId) ? "原版" : entry.Original.Mod ?? entry.Original.ModId;
+    }
     private readonly HashSet<string> craftable = new(StringComparer.Ordinal);
     private readonly HashSet<string> qualities = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonCatalog<RecipeRow>> files = new(StringComparer.OrdinalIgnoreCase);
@@ -187,19 +216,63 @@ internal sealed class RecipeCatalog
 
     internal Action PrepareRemote(RecipeRow[] values, string[] identities)
     {
-        Check.Require(values != null && identities != null && values.Length == Entries.Count && identities.Length == values.Length &&
-            Recipes.recipes.Count == Entries.Count, "配方数量与房主不一致");
+        var native = Entries.Where(e => !e.Custom).ToArray();
+        Check.Require(values != null && identities != null && values.Length <= ushort.MaxValue && identities.Length == values.Length &&
+            Recipes.recipes.Count == Entries.Count && identities.Count(id => !RecipeEntry.IsCustomKey(id)) == native.Length,
+            "基础配方数量与房主不一致");
         var operations = new List<Action>();
-        for (int i = 0; i < Entries.Count; i++)
+        var next = new List<RecipeEntry>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int originalIndex = 0;
+        for (int i = 0; i < values.Length; i++)
         {
-            var entry = Entries[i];
-            Check.Require(ReferenceEquals(Recipes.recipes[i], entry.Target) && entry.Target.index == i && identities[i] == entry.Original.NetworkKey(),
-                "配方顺序或原始定义不一致：#" + i + " " + entry.Original.ResultId);
             var value = values[i];
             Check.Require(value != null, "房主配方数据缺失");
+            string id = identities[i];
+            RecipeEntry entry;
+            if (RecipeEntry.IsCustomKey(id))
+            {
+                Check.Require(id.Length <= 100 && seen.Add(id), "重复或无效的自定义配方 ID");
+                if (!custom.TryGetValue(id, out entry))
+                {
+                    var target = new Recipe();
+                    if (Enum.TryParse<Recipes.RecipeCategory>(value.Category, true, out var category) &&
+                        native.Any(e => e.Target.category == category)) target.category = category;
+                    entry = new RecipeEntry { Key = id, Original = value, Target = target };
+                }
+            }
+            else
+            {
+                entry = native[originalIndex++];
+                Check.Require(id == entry.Identity && Recipes.recipes.Contains(entry.Target),
+                    "配方顺序或原始定义不一致：#" + i + " " + entry.Original.ResultId);
+            }
+            next.Add(entry);
             operations.Add(value.Prepare(entry.Target, Exists, qualities.Contains));
+            operations.Add(() => entry.Disabled = value.Disabled);
         }
-        return () => { foreach (var apply in operations) apply(); };
+        return () =>
+        {
+            foreach (var apply in operations) apply();
+            foreach (var stale in custom.Where(p => p.Value.Path == null && !seen.Contains(p.Key)).Select(p => p.Key).ToArray())
+                custom.Remove(stale);
+            foreach (var entry in next.Where(e => e.Custom)) custom[entry.Key] = entry;
+            SetOrder(next);
+        };
+    }
+
+    private void SetOrder(List<RecipeEntry> next)
+    {
+        Entries.Clear();
+        Entries.AddRange(next);
+        Recipes.recipes.Clear();
+        known.Clear();
+        foreach (var entry in Entries)
+        {
+            entry.Target.index = Recipes.recipes.Count;
+            Recipes.recipes.Add(entry.Target);
+            known.Add(entry.Target);
+        }
     }
 
     internal void Load(IEnumerable<Recipe> recipes, Action<string> warn)
@@ -234,13 +307,18 @@ internal sealed class RecipeCatalog
         }
         foreach (var product in tree.Products)
         {
+            owners[product.Value.Id] = product.Value;
             if (groups.ContainsKey(product.Key)) continue;
             groups.Add(product.Key, new List<RecipeEntry>());
             newPaths.Add(product.Key);
         }
+        bool initial = files.Count == 0;
         foreach (var path in newPaths)
             try { Refresh(path, files.ContainsKey(path)); }
             catch (Exception e) { warn($"配方 {path} 未应用：{e.Message}"); }
+        // Creation order must not depend on filesystem enumeration or translated filenames.
+        if (initial && custom.Count > 0 && Entries.Count == Recipes.recipes.Count)
+            SetOrder(Entries.Where(e => !e.Custom).Concat(Entries.Where(e => e.Custom).OrderBy(e => e.Key, StringComparer.Ordinal)).ToList());
         UpdateAvailability();
     }
 
@@ -248,7 +326,7 @@ internal sealed class RecipeCatalog
     {
         craftable.Clear();
         foreach (var entry in Entries)
-            if (!entry.Target.result.isLiquid) craftable.Add(entry.Target.result.id);
+            if (!entry.Disabled && !entry.Target.result.isLiquid) craftable.Add(entry.Target.result.id);
         foreach (var slot in tree.Products)
         {
             var product = slot.Value;
@@ -268,19 +346,59 @@ internal sealed class RecipeCatalog
 
     internal void Refresh(string path, bool hot = true)
     {
-        if (!groups.TryGetValue(path, out var group)) return;
-        var file = new JsonCatalog<RecipeRow>(path);
+        if (!groups.ContainsKey(path)) return;
+        Commit(path, new JsonCatalog<RecipeRow>(path), hot);
+    }
+
+    private void Commit(string path, JsonCatalog<RecipeRow> file, bool hot, string editedKey = null)
+    {
+        var group = groups[path];
         var pending = new List<Action>();
+        var additions = new List<RecipeEntry>();
         foreach (var entry in group)
         {
+            if (editedKey != null && entry.Key != editedKey) continue;
+            if (entry.Custom && !file.Contains(entry.Key))
+            {
+                pending.Add(() => entry.Disabled = true);
+                continue;
+            }
             var row = file.GetOrAdd(entry.Key, entry.Original);
             var baseline = hot ? entry.Snapshot() : entry.Original;
             if (JsonConvert.SerializeObject(row) != JsonConvert.SerializeObject(baseline))
+            {
                 pending.Add(row.Prepare(entry.Target, Exists, qualities.Contains));
+                pending.Add(() => entry.Disabled = row.Disabled);
+            }
         }
+        foreach (var key in file.Keys.Where(RecipeEntry.IsCustomKey))
+        {
+            if (custom.TryGetValue(key, out var existing))
+            {
+                Check.Require(existing.Path == path, "自定义配方 ID 与其他文件重复：" + key);
+                continue;
+            }
+            Check.Require(key.Length <= 100 && key.Length > RecipeEntry.Prefix.Length, "无效自定义配方 ID");
+            var row = file.GetOrAdd(key, null);
+            var target = new Recipe();
+            if (Enum.TryParse<Recipes.RecipeCategory>(row.Category, true, out var category) &&
+                Entries.Any(e => e.Target.category == category)) target.category = category;
+            pending.Add(row.Prepare(target, Exists, qualities.Contains));
+            additions.Add(new RecipeEntry { Key = key, Path = path, Original = row, Target = target, Disabled = row.Disabled });
+        }
+        Check.Require(Recipes.recipes.Count + additions.Count <= ushort.MaxValue, "配方数量达到游戏上限。");
         if (tree.Products.TryGetValue(path, out var product)) RecipeMarker.Ensure(file, product);
         file.SaveIfChanged();
         foreach (var apply in pending) apply();
+        foreach (var entry in additions)
+        {
+            entry.Target.index = Recipes.recipes.Count;
+            Recipes.recipes.Add(entry.Target);
+            known.Add(entry.Target);
+            custom.Add(entry.Key, entry);
+            group.Add(entry);
+            Entries.Add(entry);
+        }
         foreach (var entry in group) entry.UpdateLabel();
         files[path] = file;
         if (hot && pending.Count != 0) UpdateAvailability();
@@ -289,15 +407,43 @@ internal sealed class RecipeCatalog
 
     private static bool Exists(string id, bool liquid) => liquid ? Liquids.Registry?.ContainsKey(id) == true : Item.GlobalItems.ContainsKey(id);
 
+    internal RecipeRow NewDraft(RecipeEntry source)
+    {
+        if (source.Target != null)
+        {
+            var row = source.Snapshot();
+            row.Disabled = false;
+            return row;
+        }
+        return new RecipeRow { ResultId = source.Product.Id, Mod = source.Product.Mod, ModId = source.Product.ModId,
+            Amount = 1, ResultCondition = 1, Category = "Materials", Ingredients = new List<MaterialRow>
+            { new MaterialRow { ItemId = "", MinimumCondition = 1, DestroyItem = true, IgnoredId = source.Product.Id } } };
+    }
+
+    internal RecipeEntry Add(RecipeEntry source, RecipeRow row)
+    {
+        Check.Require(Display.Contains(source) && row.ResultId == source.ResultId && row.IsLiquid == source.Liquid,
+            "新增配方必须属于所选物品，请重新选择。");
+        Check.Require(files.TryGetValue(source.Path, out var file), "请先修复此配方文件并热重载。");
+        string key = RecipeEntry.Prefix + DateTime.UtcNow.Ticks.ToString("D19", CultureInfo.InvariantCulture) + ":" + Guid.NewGuid().ToString("N");
+        row.Disabled = false;
+        Commit(source.Path, file.Stage(key, row, true), true, key);
+        return custom[key];
+    }
+
+    internal void SetDeleted(RecipeEntry entry, bool deleted)
+    {
+        Check.Require(entry?.Target != null && Entries.Contains(entry), "配方已变更，请重新选择。");
+        var row = entry.Snapshot();
+        row.Disabled = deleted;
+        Save(entry, row);
+    }
+
     internal void Save(RecipeEntry entry, RecipeRow row)
     {
         Check.Require(entry?.Target != null, "占位文件不是制作配方。");
         Check.Require(Recipes.recipes.Contains(entry.Target), "配方表已刷新，请重新进入世界。");
-        var apply = row.Prepare(entry.Target, Exists, qualities.Contains);
         Check.Require(files.TryGetValue(entry.Path, out var file), "请先修复此配方文件并热重载。");
-        file.SaveRow(entry.Key, row);
-        apply();
-        entry.UpdateLabel();
-        UpdateAvailability();
+        Commit(entry.Path, file.Stage(entry.Key, row, false), true, entry.Key);
     }
 }
