@@ -16,7 +16,9 @@ internal sealed class RecipeEditor : IDisposable
     private static readonly Color Ink = new Color32(234, 240, 243, 255);
     private static readonly Color Warning = new Color32(255, 184, 129, 255);
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
-    private readonly List<RecipeEntry> matches = new();
+    private readonly RecipeBrowser browser = new();
+    private RecipeEntry[] variants = Array.Empty<RecipeEntry>();
+    private bool creating, removed, confirmDelete;
     private readonly Dictionary<string, string> numbers = new();
     private RecipeCatalog catalog;
     private RecipeEntry selected;
@@ -39,6 +41,10 @@ internal sealed class RecipeEditor : IDisposable
         Close();
         catalog = value;
         selected = null;
+        draft = null;
+        creating = removed = dirty = confirmDelete = conflict = confirm = error = false;
+        message = "";
+        browser.Reset();
         query = "";
         listScroll = Vector2.zero;
         Filter();
@@ -49,10 +55,9 @@ internal sealed class RecipeEditor : IDisposable
     internal void Refreshed(string path, string status, bool failed)
     {
         Filter();
-        if (selected?.Product != null && !catalog.Display.Contains(selected))
+        if (!dirty && selected != null && !(removed ? catalog.Removed : catalog.Display).Contains(selected))
         {
-            string id = selected.Product.Id;
-            var real = catalog.Entries.FirstOrDefault(e => !e.Target.result.isLiquid && e.Target.result.id == id);
+            var real = (removed ? catalog.Removed : catalog.Display).FirstOrDefault(e => e.Liquid == selected.Liquid && e.ResultId == selected.ResultId);
             if (real != null) Choose(real, false);
             else selected = null;
         }
@@ -73,15 +78,15 @@ internal sealed class RecipeEditor : IDisposable
     private void Edited()
     {
         dirty = true;
+        confirmDelete = false;
         confirm = false;
         if (!conflict) { error = false; message = ""; }
     }
 
     private void Filter()
     {
-        matches.Clear();
-        if (catalog != null)
-            matches.AddRange(catalog.Display.Where(e => e.Search.IndexOf(query.Trim(), StringComparison.OrdinalIgnoreCase) >= 0));
+        browser.Build(catalog, query, removed);
+        if (selected != null) variants = RecipeBrowser.Variants(catalog, selected);
     }
 
     private void Styles()
@@ -153,7 +158,9 @@ internal sealed class RecipeEditor : IDisposable
     {
         if (focus) GUI.FocusControl(null);
         selected = entry;
-        draft = entry.Target == null ? null : entry.Snapshot();
+        creating = confirmDelete = false;
+        variants = entry == null ? Array.Empty<RecipeEntry>() : RecipeBrowser.Variants(catalog, entry);
+        draft = entry?.Target == null ? null : entry.Snapshot();
         numbers.Clear();
         materialScroll = Vector2.zero;
         dirty = confirm = error = conflict = false;
@@ -184,7 +191,7 @@ internal sealed class RecipeEditor : IDisposable
                 if (Button(r.x + 5, r.y + 2, r.width - 6, "配置配方", Blue))
                 {
                     IsOpen = true;
-                    if (selected == null && matches.Count > 0) Choose(matches[0]);
+                    confirmDelete = false;
                 }
                 return;
             }
@@ -208,9 +215,17 @@ internal sealed class RecipeEditor : IDisposable
                 return;
             }
             DrawList();
-            if (selected?.Product != null) DrawPlaceholder();
-            else if (selected != null) DrawForm();
-            else Label(349, 85, 700, "当前世界尚无可用配方。", Ink);
+            if (selected != null)
+            {
+                DrawVariantBar();
+                if (draft == null) DrawPlaceholder();
+                else DrawForm();
+            }
+            else
+            {
+                Label(349, 85, 700, removed ? "展开 Mod，选择要恢复的配方。" : "展开左侧 Mod，选择物品后查看或新增配方。", Ink);
+                Label(349, 132, 700, message, error ? Warning : Lilac);
+            }
         }
         finally { GUI.matrix = matrix; GUI.depth = depth; }
     }
@@ -218,30 +233,104 @@ internal sealed class RecipeEditor : IDisposable
     private void DrawList()
     {
         Fill(new Rect(12, 59, 301, 613), Tray);
-        Label(20, 64, 282, $"物品 / 材料 / Mod   ·   {matches.Count} 条", Blue, caption);
+        Label(20, 62, 168, $"{(removed ? "已删除" : "物品")}   ·   {browser.ItemCount} 件", Blue, caption);
+        if (Button(196, 60, 107, removed ? "返回物品" : "已删除") && CanLeave())
+        {
+            removed = !removed;
+            Choose(null);
+            Filter();
+            listScroll = Vector2.zero;
+        }
         string next = Field(21, 95, 229, query, false);
         if (Button(255, 94, 48, "清空")) next = "";
         if (next != query) { query = next; Filter(); listScroll = Vector2.zero; }
-        if (matches.Count == 0) Label(23, 149, 275, "没有匹配项，试试更短的 ID。", Ink);
-        listScroll = GUI.BeginScrollView(new Rect(18, 139, 290, 525), listScroll, new Rect(0, 0, 267, matches.Count * 61));
-        int first = Mathf.Max(0, (int)(listScroll.y / 61));
-        for (int i = first; i < Mathf.Min(first + 10, matches.Count); i++)
+        var rows = browser.Rows;
+        if (rows.Count == 0) Label(23, 149, 275, removed ? "没有匹配的已删除配方。" : "没有匹配项，试试更短的 ID。", Ink);
+        listScroll = GUI.BeginScrollView(new Rect(18, 139, 290, 525), listScroll, new Rect(0, 0, 267, rows.Count * 56));
+        int first = Mathf.Max(0, (int)(listScroll.y / 56));
+        for (int i = first; i < Mathf.Min(first + 11, rows.Count); i++)
         {
-            var entry = matches[i];
-            float y = i * 61;
-            var rect = new Rect(0, y, 267, 58);
-            if (entry == selected || rect.Contains(Event.current.mousePosition)) Fill(rect, Ground);
-            if (entry == selected) Fill(new Rect(0, y, 4, 58), Lilac);
-            Label(10, y + 2, 250, entry.Title, Ink);
-            Label(10, y + 27, 250, entry.Product == null ? $"#{entry.Target.index}   {entry.Original.Mod}" :
-                "暂无配方   " + entry.Product.Mod, Blue, caption);
-            if (GUI.Button(rect, GUIContent.none, GUIStyle.none) && entry != selected)
+            var row = rows[i];
+            float y = i * 56;
+            var rect = new Rect(0, y, 267, 53);
+            if (row.Choices == null)
             {
-                if (!dirty || confirm) Choose(entry);
-                else { confirm = true; error = true; message = "有未保存的改动。再次选择其他配方将放弃改动。"; }
+                Fill(rect, Ground);
+                Label(7, y + 11, 24, row.Open ? "−" : "+", Lilac, title);
+                Label(33, y + 1, 230, row.Label, Ink, caption);
+                Label(33, y + 23, 230, $"{row.Count} 件    ·    {(row.Open ? "收起" : "展开")}", Blue, caption);
+                if (GUI.Button(rect, GUIContent.none, GUIStyle.none))
+                {
+                    browser.Toggle(row.Mod);
+                    Filter();
+                    break;
+                }
+                continue;
             }
+            bool current = row.Choices.Contains(selected);
+            if (current || rect.Contains(Event.current.mousePosition)) Fill(rect, Ground);
+            if (current) Fill(new Rect(0, y, 4, 53), Lilac);
+            Label(18, y, 241, row.Label, Ink);
+            var entry = row.Choices[0];
+            string count = row.Count == 0 ? "暂无配方" : $"{row.Count} 种{(entry.Liquid ? "液体" : "")}配方";
+            Label(18, y + 24, 241, count + "   ·   " + entry.ResultId, Blue, caption);
+            if (GUI.Button(rect, GUIContent.none, GUIStyle.none) && (!current || (query.Length != 0 && selected != entry)) && CanLeave()) Choose(entry);
         }
         GUI.EndScrollView();
+    }
+
+    private bool CanLeave()
+    {
+        if (!dirty || confirm) return true;
+        confirm = error = true;
+        message = "当前草稿未保存。再点一次将放弃草稿。";
+        return false;
+    }
+
+    private void DrawVariantBar()
+    {
+        if (creating) { Label(335, 16, 480, "新增配方   /   " + selected.ResultId, Lilac); return; }
+        int pos = Array.IndexOf(variants, selected);
+        if (variants.Length > 1 && pos >= 0)
+        {
+            if (Button(330, 14, 37, "<") && CanLeave()) Choose(variants[(pos + variants.Length - 1) % variants.Length]);
+            if (Button(477, 14, 37, ">") && CanLeave()) Choose(variants[(pos + 1) % variants.Length]);
+        }
+        if (selected.Target != null)
+        {
+            Label(371, 16, 105, $"配方 {Array.IndexOf(variants, selected) + 1}/{variants.Length}", Ink, caption);
+            Label(521, 16, 159, selected.Disabled ? "已删除" : selected.Custom ? "自定义" : selected.Original.Mod, Blue, caption);
+        }
+        if (!removed && Button(683, 14, 137, "+ 新增配方", Lilac) && CanLeave())
+        {
+            Choose(selected);
+            draft = catalog.NewDraft(selected);
+            creating = dirty = true;
+            message = "正在新增独立配方，保存不会覆盖原配方。";
+        }
+    }
+
+    private void ChangeDeletion()
+    {
+        var entry = selected;
+        if (!removed && !confirmDelete)
+        {
+            confirmDelete = error = true;
+            message = "再次确认将删除当前配方并放弃这条草稿。之后可从「已删除」恢复。";
+            return;
+        }
+        try
+        {
+            Check.Require(!conflict, "请撤销编辑并核对最新内容。");
+            catalog.SetDeleted(entry, !removed);
+            var target = catalog.Display.FirstOrDefault(e => e.ResultId == entry.ResultId && e.Liquid == entry.Liquid);
+            removed = false;
+            Choose(entry.Disabled ? target : entry);
+            Filter();
+            message = entry.Disabled ? "已删除这条配方。可在「已删除」中恢复。" : "配方已恢复。";
+        }
+        catch (Exception ex) { error = true; message = ex.Message; Failed?.Invoke(ex); return; }
+        Saved?.Invoke(entry.Path);
     }
 
     private void DrawPlaceholder()
@@ -250,23 +339,26 @@ internal sealed class RecipeEditor : IDisposable
         Label(335, 80, 705, selected.Title, Ink, title);
         Label(335, 125, 705, item.Id + "   /   " + item.Mod, Blue);
         Label(335, 190, 705, "暂无配方", Lilac, title);
-        Label(335, 230, 705, "此文件只作占位，不会添加制作配方。注册真实配方后会自动显示。", Ink);
+        Label(335, 230, 705, "点击上方「新增配方」，填写材料并保存，即可添加第一种做法。", Ink);
         Label(335, 275, 705, "备注：" + (string.IsNullOrEmpty(selected.Note) ? "可在 JSON 的 note 中填写" : selected.Note), Blue);
         Label(335, 601, 720, message, error ? Warning : Lilac);
     }
 
     private void DrawForm()
     {
-        Label(335, 16, 484, selected.Title + "   /   " + selected.Original.Mod, Lilac);
+        bool enabled = GUI.enabled;
+        GUI.enabled = enabled && !removed;
         Label(335, 62, 270, "产物 ID", Blue);
         Label(611, 62, 90, "数量", Blue);
         Label(705, 62, 149, draft.IsLiquid ? "体积 (mL)" : "状态 (0–1)", Blue);
         Label(859, 62, 85, "智力", Blue);
-        draft.ResultId = Field(335, 94, 266, draft.ResultId);
+        if (creating || selected.Custom) Label(335, 94, 266, draft.ResultId, Ink);
+        else draft.ResultId = Field(335, 94, 266, draft.ResultId);
         Number(611, 94, 85, "count", draft.Amount);
         Number(705, 94, 144, "condition", draft.ResultCondition);
         Number(859, 94, 85, "int", draft.Intelligence);
-        if (Button(953, 94, 107, draft.IsLiquid ? "液体" : "物品")) { draft.IsLiquid = !draft.IsLiquid; Edited(); }
+        if (creating || selected.Custom) Label(953, 94, 107, draft.IsLiquid ? "液体" : "物品", Ink);
+        else if (Button(953, 94, 107, draft.IsLiquid ? "液体" : "物品")) { draft.IsLiquid = !draft.IsLiquid; Edited(); }
         Label(335, 137, 52, "分类", Ink);
         draft.Category = Field(390, 137, 166, draft.Category);
         Toggle(566, 137, 110, "维修", ref draft.IsRepair);
@@ -280,16 +372,28 @@ internal sealed class RecipeEditor : IDisposable
             Edited();
         }
         DrawMaterials();
+        GUI.enabled = enabled;
         Label(335, 574, 718, "物品用量按状态比例填写；液体按 mL 填写。特性模式另填所需特性值。", Blue, caption);
         Label(335, 601, 720, message.Length > 0 ? message : dirty ? "尚未保存" : "", error ? Warning : Lilac);
-        if (Button(335, 635, 130, "撤销编辑")) Choose(selected);
-        if (Button(475, 635, 151, "载入初始配方"))
+        if (removed)
+        {
+            if (Button(868, 635, 192, "恢复这条配方", Blue)) ChangeDeletion();
+            return;
+        }
+        if (Button(335, 635, 130, creating ? "取消新增" : "撤销编辑"))
+        {
+            Choose(catalog.Display.Contains(selected) ? selected : catalog.Display.FirstOrDefault(e => e.ResultId == selected.ResultId && e.Liquid == selected.Liquid));
+            return;
+        }
+        if (!creating && Button(475, 635, 151, "载入初始配方"))
         {
             Choose(selected);
             draft = Newtonsoft.Json.JsonConvert.DeserializeObject<RecipeRow>(Newtonsoft.Json.JsonConvert.SerializeObject(selected.Original));
+            draft.Disabled = false;
             dirty = true;
         }
-        if (Button(868, 635, 192, "保存并应用", Lilac)) Save();
+        if (!creating && Button(636, 635, 150, confirmDelete ? "确认删除" : "删除此配方", Warning)) { ChangeDeletion(); return; }
+        if (Button(868, 635, 192, creating ? "保存新配方" : "保存并应用", Lilac)) Save();
     }
 
     private void Toggle(float x, float y, float w, string label, ref bool value)
@@ -364,13 +468,15 @@ internal sealed class RecipeEditor : IDisposable
                 m.QualityId = m.QualityId?.Trim();
                 m.MinimumCondition = ReadNumber("m" + i, "材料用量");
                 m.QualityAmount = m.QualityId == null ? null : ReadNumber("q" + i, "特性值");
-                if (m.IgnoredId == null || m.IgnoredId == selected.Target.result.id)
+                if (m.IgnoredId == null || m.IgnoredId == selected.ResultId)
                     m.IgnoredId = draft.IsRepair ? null : draft.ResultId;
             }
-            catalog.Save(selected, draft);
+            bool added = creating;
+            if (added) selected = catalog.Add(selected, draft);
+            else catalog.Save(selected, draft);
             Filter();
             Choose(selected);
-            message = "已保存并应用。";
+            message = added ? $"已新增配方，此物品现在有 {variants.Length} 种做法。" : "已保存并应用。";
         }
         catch (Exception e) { error = true; message = "保存失败：" + e.Message; Failed?.Invoke(e); return; }
         Saved?.Invoke(selected.Path);
