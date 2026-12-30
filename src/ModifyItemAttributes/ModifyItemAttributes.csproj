@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>$(Version).0</FileVersion>
+    <Description>Modify Item Attributes and Recipes for Casualties: Unknown</Description>
+    <GameRoot Condition="'$(GameRoot)' == '' and '$(GameDir)' != ''">$(GameDir)</GameRoot>
+    <GameRoot Condition="'$(GameRoot)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '..', '..', '..', '..'))</GameRoot>
+    <Managed>$(GameRoot)\CasualtiesUnknown_Data\Managed</Managed>
+    <Bep>$(GameRoot)\BepInEx</Bep>
+    <CUCoreLibPath Condition="'$(CUCoreLibPath)' == ''">$(Bep)\plugins\CUCoreLib.dll</CUCoreLibPath>
+    <PacksDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..', '..', 'resourcepacks'))</PacksDir>
+    <DefaultTextures>$(PacksDir)default/assets/modifyitemattributes/textures/</DefaultTextures>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(Bep)\core\BepInEx.dll;$(Bep)\core\0Harmony.dll;$(CUCoreLibPath)" Private="false" />
+    <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\Newtonsoft.Json.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll;$(Managed)\UnityEngine.ImageConversionModule.dll;$(Managed)\UnityEngine.IMGUIModule.dll;$(Managed)\UnityEngine.InputLegacyModule.dll;$(Managed)\UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Content Include="..\..\Lang\en_us.json;..\..\Lang\zh_cn.json" Link="Lang\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="..\..\Lang\en_us.json" LogicalName="Lang/en_us.json" />
+    <EmbeddedResource Include="..\..\Lang\zh_cn.json" LogicalName="Lang/zh_cn.json" />
+    <Content Include="$(PacksDir)default\**\*" Link="resourcepacks\default\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
+    <EmbeddedResource Include="$(DefaultTextures)**\*.png"
+      LogicalName="assets/modifyitemattributes/textures/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
+    <Content Include="..\..\README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="GeneratePluginVersion" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <PluginVersionSource>$(IntermediateOutputPath)PluginVersion.g.cs</PluginVersionSource>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(PluginVersionSource)" Lines="namespace ModifyItemAttributes { internal static class BuildVersion { internal const string Value = &quot;$(Version)&quot;%3B } }" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(PluginVersionSource)" />
+      <FileWrites Include="$(PluginVersionSource)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CheckGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(Managed)\Assembly-CSharp.dll') Or !Exists('$(Managed)\Newtonsoft.Json.dll')" Text="Casualties: Unknown assemblies not found. Set -p:GameRoot=..." />
+    <Error Condition="!Exists('$(CUCoreLibPath)')" Text="CUCoreLib.dll not found. Install CUCoreLib or set -p:CUCoreLibPath=..." />
+    <Error Condition="!Exists('$(Bep)\core\BepInEx.dll')" Text="BepInEx not found in GameRoot." />
+  </Target>
+</Project>

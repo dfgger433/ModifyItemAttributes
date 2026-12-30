@@ -1,0 +1,64 @@
+{
+  "images": {
+    "window_frame": {
+      "texture": "modifyitemattributes:textures/gui/panels/window_frame.png",
+      "srcRect": [0, 0, 32, 32],
+      "slice": [6, 6, 6, 6]
+    },
+    "section_tray": {
+      "texture": "modifyitemattributes:textures/gui/panels/section_tray.png",
+      "srcRect": [0, 0, 24, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "card_row": {
+      "texture": "modifyitemattributes:textures/gui/panels/card_row.png",
+      "srcRect": [0, 0, 24, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "card_row_selected": {
+      "texture": "modifyitemattributes:textures/gui/panels/card_row_selected.png",
+      "srcRect": [0, 0, 24, 24],
+      "slice": [6, 4, 4, 4]
+    },
+    "status_banner": {
+      "texture": "modifyitemattributes:textures/gui/panels/status_banner.png",
+      "srcRect": [0, 0, 24, 24],
+      "slice": [6, 4, 4, 4]
+    },
+    "button_normal": {
+      "texture": "modifyitemattributes:textures/gui/sprites/buttons.png",
+      "srcRect": [0, 0, 48, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "button_hover": {
+      "texture": "modifyitemattributes:textures/gui/sprites/buttons.png",
+      "srcRect": [0, 24, 48, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "button_blue": {
+      "texture": "modifyitemattributes:textures/gui/sprites/buttons.png",
+      "srcRect": [0, 48, 48, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "button_lilac": {
+      "texture": "modifyitemattributes:textures/gui/sprites/buttons.png",
+      "srcRect": [0, 72, 48, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "button_warning": {
+      "texture": "modifyitemattributes:textures/gui/sprites/buttons.png",
+      "srcRect": [0, 96, 48, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "input_normal": {
+      "texture": "modifyitemattributes:textures/gui/sprites/input_field.png",
+      "srcRect": [0, 0, 48, 24],
+      "slice": [4, 4, 4, 4]
+    },
+    "input_focused": {
+      "texture": "modifyitemattributes:textures/gui/sprites/input_field.png",
+      "srcRect": [0, 24, 48, 24],
+      "slice": [4, 4, 4, 4]
+    }
+  }
+}

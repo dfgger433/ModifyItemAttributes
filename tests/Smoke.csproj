@@ -4,19 +4,22 @@
     <LangVersion>latest</LangVersion>
     <OutputType>Exe</OutputType>
     <NuGetAudit>false</NuGetAudit>
-    <GameDir Condition="'$(GameDir)' == ''">$(MSBuildThisFileDirectory)..\..\..</GameDir>
-    <Managed>$(GameDir)\CasualtiesUnknown_Data\Managed</Managed>
-    <Bep>$(GameDir)\BepInEx</Bep>
+    <GameRoot Condition="'$(GameRoot)' == '' and '$(GameDir)' != ''">$(GameDir)</GameRoot>
+    <GameRoot Condition="'$(GameRoot)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '..', '..', '..'))</GameRoot>
+    <Managed>$(GameRoot)\CasualtiesUnknown_Data\Managed</Managed>
+    <Bep>$(GameRoot)\BepInEx</Bep>
+    <SrcDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..', 'src', 'ModifyItemAttributes'))</SrcDir>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\src\ConfigTree.cs;..\src\LiveFiles.cs" />
-    <Compile Include="..\src\TogetherSync.cs" />
-    <Compile Include="..\src\RecipeBrowser.cs" />
-    <Compile Include="..\src\CraftRules.cs" />
-    <Compile Include="..\src\NeiBridge.cs" />
-    <Compile Include="..\src\JsonCatalog.cs;..\src\RecipeCatalog.cs;..\src\ItemCatalog.cs;..\src\ModSettings.cs" />
+    <Compile Include="$(SrcDir)Catalog\*.cs" />
+    <Compile Include="$(SrcDir)Localization\MiaText.cs" />
+    <Compile Include="$(SrcDir)UI\Styling\WorkbenchAssets.cs;$(SrcDir)UI\Styling\NeiSlotLayout.cs" />
+    <Compile Include="$(SrcDir)UI\RecipeBrowser.cs" />
+    <Compile Include="$(SrcDir)Integrations\ModSettings.cs;$(SrcDir)Integrations\TogetherSync.cs;$(SrcDir)Integrations\NeiBridge.cs" />
+    <EmbeddedResource Include="..\Lang\en_us.json" LogicalName="Lang/en_us.json" />
+    <EmbeddedResource Include="..\Lang\zh_cn.json" LogicalName="Lang/zh_cn.json" />
     <PackageReference Include="Lib.Harmony" Version="2.4.2" />
     <Reference Include="$(Bep)\core\BepInEx.dll;$(Bep)\plugins\CUCoreLib.dll" />
-    <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\Newtonsoft.Json.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll" />
+    <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\Newtonsoft.Json.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll;$(Managed)\UnityEngine.IMGUIModule.dll;$(Managed)\UnityEngine.TextRenderingModule.dll" />
   </ItemGroup>
 </Project>

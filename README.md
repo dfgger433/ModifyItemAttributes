@@ -1,6 +1,6 @@
-# 物品与配方 · Modify Item Attributes 1.6.0
+# 物品与配方 · Modify Item Attributes 1.7.0
 
-适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将 `ModifyItemAttributes.dll` 放入 `BepInEx/plugins/ModifyItemAttributes/`，完全退出并重新启动游戏。
+适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将构建产物中的整个 `ModifyItemAttributes/` 文件夹（含 `ModifyItemAttributes.dll`、`Lang/`、`resourcepacks/`）放入 `BepInEx/plugins/`，完全退出并重新启动游戏。
 
 ## 第一次使用
 
@@ -80,11 +80,22 @@
 可选适配本机 [Not Enough Items](<../NotEnoughItems>)（已核对 0.11.4）；未安装 NEI 时不影响任何原有功能。
 
 - 通过游戏原生配方表与 NEI 配方查询互通：本 Mod 新增、修改、恢复及同产物多配方均可被 NEI 的产物查询和用途查询检索到，自定义配方名与材料耐久消耗比例同步反映在 NEI 中。
+- 针对 NEI 配方槽位的条件与耐久显示做了紧凑高对比徽章优化：条件与消耗百分比置于槽位右上角深色徽章内，不裁切、不与左上角图标或左下角「工具」标识重叠；按耐久消耗的材料显示 `-X%`（如 `-10%`）并在悬停提示中说明具体最大耐久消耗比例，不再误标「工具／不消耗」。
 - 已删除（`disabled: true`）配方和无配方占位文件不会进入 NEI 查询结果。
 - 编辑器保存、热重载及联机房主快照同步后会自动触发 NEI 目录刷新。
+
+## 目录结构与资源包
+
+项目结构参照本机 `NotEnoughItems` 组织：
+
+- `src/Directory.Build.props`：统一版本号来源。
+- `src/ModifyItemAttributes/`：按 `Catalog/`、`Localization/`、`UI/`（含 `UI/Styling/`）、`Integrations/` 划分源码。
+- `Lang/zh_cn.json`、`Lang/en_us.json`：双语界面文本，散装文件优先于内置嵌入资源，可自行修改覆盖。
+- `resourcepacks/default/`：工作台默认九宫格 UI 贴图与 `workbench_gui.json` 布局配置，支持散装替换并内嵌兜底。
+- `scripts/Build.ps1`、`scripts/Generate-Textures.ps1`：校验语言/贴图、编译 Release、运行测试并在 `dist/` 生成可分发目录、`ModifyItemAttributes-<版本>.zip` 与 `.zip.sha256`。
 
 ## 恢复与验证
 
 编辑器更新已有 JSON 会保留上一版 `.bak`。遇到加载错误时检查 BepInEx 日志，修复文件后再热重载。退出游戏后移走插件 DLL 即可停用。
 
-在本项目目录运行 `dotnet build -c Release` 生成插件；`dotnet run --project tests/Smoke.csproj -c Release` 使用 .NET 10 和本机游戏程序集执行离线测试。测试数据只写到测试输出目录，不碰游戏配置和存档。
+在本项目目录运行 `pwsh -NoProfile -File ./scripts/Build.ps1` 即可完成语言/贴图校验、Release 构建、全部离线回归测试，并在 `dist/` 下生成 `ModifyItemAttributes/`、`ModifyItemAttributes-<版本>.zip` 与 `.zip.sha256` 校验文件。单独测试可运行 `dotnet run --project tests/Smoke.csproj -c Release`。测试数据只写到测试输出目录，不碰游戏配置和存档。

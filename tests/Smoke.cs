@@ -187,7 +187,87 @@ internal static class Smoke
         MultipleVariants(Path.Combine(dir, "variants"));
         RoomTest();
         NeiCompatibilityTest(Path.Combine(dir, "nei"));
+        ResourcesAndLayoutTest(Path.Combine(dir, "resources"));
         Console.WriteLine($"{passed} checks passed");
+    }
+
+    private static void ResourcesAndLayoutTest(string root)
+    {
+        string projectRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", ".."));
+        string langDir = Path.Combine(projectRoot, "Lang");
+        using var zhReader = File.OpenText(Path.Combine(langDir, "zh_cn.json"));
+        using var enReader = File.OpenText(Path.Combine(langDir, "en_us.json"));
+        var langWarnings = new List<string>();
+        var zh = MiaText.Read(zhReader, "zh_cn.json", langWarnings.Add);
+        var en = MiaText.Read(enReader, "en_us.json", langWarnings.Add);
+        Expect(langWarnings.Count == 0 && zh.Count > 80 && zh.Keys.OrderBy(k => k, StringComparer.Ordinal).SequenceEqual(en.Keys.OrderBy(k => k, StringComparer.Ordinal)),
+            $"language files zh_cn/en_us share identical {zh.Count} keys with zero warnings");
+
+        var embeddedOnly = MiaText.Load(Path.Combine(root, "missing-dir"));
+        Expect(embeddedOnly.Resolve("tab.recipes", true) == "配方编辑" && embeddedOnly.Resolve("tab.recipes", false) == "Recipes",
+            "embedded language resources resolve both Chinese and English without loose files");
+
+        Directory.CreateDirectory(Path.Combine(root, "Lang"));
+        File.WriteAllText(Path.Combine(root, "Lang", "zh_cn.json"), "{\"tab.recipes\":\"自定义配方页\"}");
+        var overrideText = MiaText.Load(root);
+        Expect(overrideText.Resolve("tab.recipes", true) == "自定义配方页" && overrideText.Resolve("tab.attributes", true) == "属性设置",
+            "loose language file overrides individual keys while falling back to embedded defaults");
+
+        var packWarnings = new List<string>();
+        var frames = WorkbenchAssets.ReadLayout(projectRoot, packWarnings.Add);
+        Expect(packWarnings.Count == 0 && frames.Count >= 12, $"resourcepacks/default layout loaded {frames.Count} frames cleanly");
+        foreach (var pair in frames)
+        {
+            string pngPath = WorkbenchAssets.LooseTexturePath(projectRoot, pair.Value.ResourcePath);
+            var bytes = File.ReadAllBytes(pngPath);
+            if (!WorkbenchAssets.IsPng(bytes) || bytes.Length < 24) throw new InvalidDataException("Invalid PNG: " + pngPath);
+            int w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+            int h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+            if (!WorkbenchAssets.CanCrop(pair.Value, w, h))
+                throw new InvalidDataException($"Frame {pair.Key} exceeds {pngPath} ({w}x{h})");
+        }
+        Expect(true, "every workbench_gui.json srcRect fits its loose PNG texture");
+
+        var costItem = new MaterialRow { ItemId = "rawcopperore", DurabilityCostPercent = 10 }.Build(0, (_, _) => true, _ => true);
+        var costRule = CraftRules.For(costItem);
+        var costSpec = NeiSlotBadgeSpec.Create(costRule, "≥10%", 0.1f);
+        Expect(costSpec.HasValue && costSpec.Value.PrimaryText == "-10%" && costSpec.Value.IsDurabilityCost && costSpec.Value.SuppressToolCorner,
+            "durability-cost ingredient shows compact -10% pill and suppresses misleading tool badge");
+        string zhTip = NeiBridge.DescribeDurabilityTooltip("工具／不消耗\n最低耐久：10%", costRule, true);
+        Expect(zhTip.Contains("按耐久消耗") && !zhTip.Contains("工具／不消耗") && zhTip.Contains("消耗耐久：10% 最大耐久"),
+            "NEI tooltip replaces tool-not-consumed text with durability cost explanation");
+
+        var minAndCost = new MaterialRow { ItemId = "rawcopperore", DurabilityRequiredPercent = 60, DurabilityCostPercent = 20 }.Build(0, (_, _) => true, _ => true);
+        var minCostSpec = NeiSlotBadgeSpec.Create(CraftRules.For(minAndCost), "≥60%", 0.6f);
+        Expect(minCostSpec.HasValue && minCostSpec.Value.PrimaryText == "≥60%" && minCostSpec.Value.CompactText == "60%" && minCostSpec.Value.IsDurabilityCost && minCostSpec.Value.SuppressToolCorner,
+            "higher minimum requirement + cost keeps requirement badge and compact fallback");
+
+        var checkOnly = new MaterialRow { ItemId = "tool", DurabilityRequiredPercent = 30, DurabilityCostPercent = 0 }.Build(0, (_, _) => true, _ => true);
+        var checkSpec = NeiSlotBadgeSpec.Create(CraftRules.For(checkOnly), "≥30%", 0.3f);
+        Expect(checkSpec.HasValue && checkSpec.Value.PrimaryText == "≥30%" && !checkSpec.Value.IsDurabilityCost && !checkSpec.Value.SuppressToolCorner,
+            "zero-cost check-only tool keeps tool corner and check-only tooltip");
+        Expect(NeiBridge.DescribeDurabilityTooltip("工具／不消耗", CraftRules.For(checkOnly), true).Contains("不消耗耐久"),
+            "check-only tool tooltip states no durability is consumed");
+
+        var nativeFull = NeiSlotBadgeSpec.Create(null, "≥100%", 1f);
+        Expect(nativeFull.HasValue && nativeFull.Value.PrimaryText == "≥100%" && nativeFull.Value.CompactText == "100%",
+            "native 100% condition falls back to 100% when tight");
+
+        foreach (float size in new[] { 22f, 28.6f, 32f })
+        {
+            var slot = new UnityEngine.Rect(10f, 20f, size, size);
+            var regions = new NeiSlotRegions(slot, hasAmount: false, amountIsLiquid: false, hasCorner: true, hasToggle: true, hasWarning: false, hasAlert: false);
+            bool insideTop = regions.TopCondition.xMin >= slot.xMin + 1f && regions.TopCondition.xMax <= slot.xMax - 1f &&
+                             regions.TopCondition.yMin >= slot.yMin + 1f && regions.TopCondition.yMax <= slot.yMax - 1f;
+            bool noHorizontalCollision = regions.TopToggle.xMax <= regions.TopCondition.xMin;
+            bool noVerticalCollision = regions.BottomCorner.yMin >= regions.TopCondition.yMax;
+            var pill = NeiSlotRegions.FitPill(regions.TopCondition, new UnityEngine.Vector2(16f, 7f), alignRight: true);
+            bool pillInside = pill.xMin >= regions.TopCondition.xMin && pill.xMax <= regions.TopCondition.xMax &&
+                              pill.yMin >= regions.TopCondition.yMin && pill.yMax <= regions.TopCondition.yMax;
+            if (!insideTop || !noHorizontalCollision || !noVerticalCollision || !pillInside)
+                throw new Exception($"Slot badge layout overflow or overlap at size {size}");
+        }
+        Expect(true, "NEI slot badge regions keep toggle, condition pill, and bottom tool corner strictly inside bounds without overlap");
     }
 
     private static void NeiCompatibilityTest(string root)

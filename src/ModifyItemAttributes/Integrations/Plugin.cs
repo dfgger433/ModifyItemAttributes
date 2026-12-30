@@ -12,7 +12,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.6.0")]
+[BepInPlugin(Id, "Modify Item Attributes", BuildVersion.Value)]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("CasualtiesMP", BepInDependency.DependencyFlags.SoftDependency)]
@@ -45,6 +45,8 @@ public sealed class Plugin : BaseUnityPlugin
     {
         instance = this;
         folder = ConfigTree.BesidePlugin(string.IsNullOrEmpty(Info.Location) ? typeof(Plugin).Assembly.Location : Info.Location);
+        MiaText.Initialize(folder, Logger.LogWarning);
+        WorkbenchSkin.Initialize(folder, Logger.LogWarning);
         try { ConfigTree.UpgradeExisting(folder, Logger.LogWarning); }
         catch (Exception ex) { Logger.LogError("目录升级失败，进入世界时将重试：" + ex.Message); }
         sync = new TogetherSync(Logger.LogInfo, RefreshCrafting);
@@ -153,7 +155,7 @@ public sealed class Plugin : BaseUnityPlugin
         bool reordered = recipes.FollowGameOrder();
         if (added.Length != 0 || moreRecipes || reordered)
         {
-            editor.Refreshed("", reordered ? "已更新配方顺序。" : "已检查新增物品与配方。", false);
+            editor.Refreshed("", MiaText.Get(reordered ? "msg.reordered" : "msg.checked_new"), false);
             sync.Modified(Time.realtimeSinceStartup);
             NeiBridge.Invalidate();
         }
@@ -250,7 +252,7 @@ public sealed class Plugin : BaseUnityPlugin
             if (!manual)
             {
                 sync.Modified(Time.realtimeSinceStartup);
-                editor.Refreshed(path, "热重载成功：" + Path.GetFileName(path), false);
+                editor.Refreshed(path, MiaText.Get("msg.reload_file_ok", Path.GetFileName(path)), false);
                 RefreshCrafting();
                 Logger.LogInfo("热重载成功：" + path);
             }
@@ -259,7 +261,7 @@ public sealed class Plugin : BaseUnityPlugin
         catch (Exception ex)
         {
             Logger.LogWarning($"热重载失败，保留生效值：{path}：{ex.Message}");
-            if (!manual) editor.Refreshed(path, "热重载失败：" + ex.Message, true);
+            if (!manual) editor.Refreshed(path, MiaText.Get("msg.reload_file_failed", ex.Message), true);
             return false;
         }
     }
@@ -271,7 +273,7 @@ public sealed class Plugin : BaseUnityPlugin
         int failed = items.Paths.Concat(recipes.Paths).Count(path => !RefreshFile(path, true));
         sync.Modified(Time.realtimeSinceStartup);
         RefreshCrafting();
-        editor.Refreshed(null, failed == 0 ? "已热重载全部属性与配方。" : $"{failed} 个文件加载失败，已保留生效值，详情见日志。", failed != 0);
+        editor.Refreshed(null, failed == 0 ? MiaText.Get("msg.reload_all_ok") : MiaText.Get("msg.reload_all_partial", failed), failed != 0);
     }
 
     [HarmonyPatch(typeof(Item), "Start"), HarmonyPostfix]
@@ -347,7 +349,7 @@ public sealed class Plugin : BaseUnityPlugin
     private void OnGUI()
     {
         if (remote && sync != null && (sync.Status != null || (debug && PlayerCamera.main && PlayerCamera.main.radialOpen)))
-            editor.DrawNetworkStatus(sync.Status ?? "联机配置由房主管理，客户端只读。");
+            editor.DrawNetworkStatus(sync.Status ?? MiaText.Get("status.network_readonly"));
         if (!Visible(PlayerCamera.main)) { editor.Close(); return; }
         editor.Draw();
     }
@@ -360,6 +362,7 @@ public sealed class Plugin : BaseUnityPlugin
         sync?.Restore();
         NeiBridge.Invalidate();
         NeiBridge.Reset();
+        WorkbenchSkin.Release();
         editor.Dispose();
         instance = null;
     }
