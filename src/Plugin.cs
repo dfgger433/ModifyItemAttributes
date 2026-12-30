@@ -12,7 +12,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.4.0")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.4.1")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("CasualtiesMP", BepInDependency.DependencyFlags.SoftDependency)]
@@ -33,7 +33,6 @@ public sealed class Plugin : BaseUnityPlugin
     private float nextItemCheck;
     private ConfigTree tree;
     private readonly Dictionary<string, ItemInfo> known = new(StringComparer.Ordinal);
-    private Language language;
     private int recipeCount;
     private TogetherSync sync;
     private bool remote;
@@ -42,7 +41,6 @@ public sealed class Plugin : BaseUnityPlugin
     private void Awake()
     {
         instance = this;
-        ItemGuideCourse.IsDeleted = IsDeleted;
         folder = ConfigTree.BesidePlugin(string.IsNullOrEmpty(Info.Location) ? typeof(Plugin).Assembly.Location : Info.Location);
         try { ConfigTree.UpgradeExisting(folder, Logger.LogWarning); }
         catch (Exception ex) { Logger.LogError("目录升级失败，进入世界时将重试：" + ex.Message); }
@@ -113,23 +111,7 @@ public sealed class Plugin : BaseUnityPlugin
             Logger.LogInfo($"已扫描 {recipes.Entries.Count} 条配方。");
         }
         catch (Exception ex) { Logger.LogError("配置加载失败：" + ex); }
-        SyncTutorial();
     }
-
-    private void SyncTutorial()
-    {
-        language = Locale.currentLang;
-        try
-        {
-            if (language?.other == null || Item.GlobalItems == null) return;
-            var count = ItemLessons.Sync(Item.GlobalItems, language.other, TutorialHandler.availableCourses, Logger.LogWarning);
-            Logger.LogInfo($"物品教程：新增 {count}，可查 {ItemLessons.Ids.Length}。");
-        }
-        catch (Exception ex) { Logger.LogError("物品教程更新失败：" + ex); }
-    }
-
-    [HarmonyPatch(typeof(TutorialHandler), "Start"), HarmonyPrefix]
-    private static void BeforeTutorial() => instance?.SyncTutorial();
 
     private void CheckForNewItems()
     {
@@ -149,11 +131,8 @@ public sealed class Plugin : BaseUnityPlugin
         recipeCount = Recipes.recipes?.Count ?? 0;
         if (added.Length != 0 || moreRecipes) live.Track(items.Paths.Concat(recipes.Paths));
         if (added.Length != 0 || moreRecipes) sync.Modified(Time.realtimeSinceStartup);
-        if (added.Length != 0 || language != Locale.currentLang || known.Count != Item.GlobalItems.Count)
-        {
+        if (known.Count != Item.GlobalItems.Count)
             foreach (var key in known.Keys.Where(id => !Item.GlobalItems.ContainsKey(id)).ToArray()) known.Remove(key);
-            SyncTutorial();
-        }
     }
 
     private void RefreshCrafting()
@@ -218,7 +197,6 @@ public sealed class Plugin : BaseUnityPlugin
                         recipes.BindRemote(Recipes.recipes);
                         recipeCount = Recipes.recipes.Count;
                         sync.Modified(Time.realtimeSinceStartup);
-                        SyncTutorial();
                     }
                 }
                 return;
@@ -279,7 +257,7 @@ public sealed class Plugin : BaseUnityPlugin
     private static bool UsableIndex(int index) => Recipes.recipes != null && index >= 0 && index < Recipes.recipes.Count &&
         !IsDeleted(Recipes.recipes[index]);
 
-    internal static bool IsDeleted(Recipe recipe) => instance && instance.recipes?.IsDisabled(recipe) == true;
+    private static bool IsDeleted(Recipe recipe) => instance && instance.recipes?.IsDisabled(recipe) == true;
 
     private static bool GuardTogetherClick(PlayerCamera __0) => (!instance || instance.sync == null || !instance.sync.BlockCraft) &&
         __0 && UsableIndex(__0.selectedRecipe);
@@ -300,10 +278,10 @@ public sealed class Plugin : BaseUnityPlugin
         !camera.dragItem && (!camera.tradeMenu || !camera.tradeMenu.activeSelf);
 
     [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.HandleInput)), HarmonyPrefix]
-    private static bool AllowInput(PlayerCamera __instance) => !ItemGuideCourse.Active && (!instance || !instance.Visible(__instance) || !instance.editor.IsOpen);
+    private static bool AllowInput(PlayerCamera __instance) => !instance || !instance.Visible(__instance) || !instance.editor.IsOpen;
 
     [HarmonyPatch(typeof(PlayerCamera), "HandleDragging"), HarmonyPrefix]
-    private static bool AllowDrag(PlayerCamera __instance) => !ItemGuideCourse.Active && (!instance || !instance.Visible(__instance) || !instance.editor.CapturesMouse);
+    private static bool AllowDrag(PlayerCamera __instance) => !instance || !instance.Visible(__instance) || !instance.editor.CapturesMouse;
 
     private void OnGUI()
     {
@@ -317,7 +295,6 @@ public sealed class Plugin : BaseUnityPlugin
     {
         harmony.UnpatchSelf();
         sync?.Restore();
-        ItemGuideCourse.IsDeleted = null;
         editor.Dispose();
         instance = null;
     }

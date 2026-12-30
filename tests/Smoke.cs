@@ -116,16 +116,6 @@ internal static class Smoke
         Expect(covered.SetEquals(items.Keys) && expected.Keys.All(File.Exists), $"paired item paths and IDs: {covered.Count} of {items.Count}");
         Expect(items.Keys.Except(withRecipe).All(markers.Contains), $"no recipe: {items.Keys.Except(withRecipe).Count()}, markers: {markers.Count}, other-source matches: {markers.Count(withRecipe.Contains)}");
         Expect(items.Count > 0 && recipeCount > 0, $"installed JSON: {items.Count} items, {recipeCount} recipes in {files} files");
-        var strings = new Dictionary<string, string>();
-        Locale.currentLang = new Language { other = strings };
-        var courses = TutorialHandler.availableCourses;
-        var warnings = new List<string>();
-        int added = ItemLessons.Sync(items, strings, courses, warnings.Add);
-        Expect(warnings.Count == 0 && added > 0 && !ItemLessons.Ids.Contains("bandage") && ItemLessons.Ids.All(id =>
-            Locale.GetTutorial(ItemLessons.Prefix + id) == strings["tut" + ItemLessons.Prefix + id]),
-            $"native courses + empty test language: {items.Count - added} already covered, {added} generated and resolved");
-        Expect(ItemLessons.Sync(items, strings, courses, warnings.Add) == 0 && courses.Count(c => c.type == typeof(ItemGuideCourse)) == 1,
-            "second scan: zero duplicates and one guide course");
         Item.GlobalItems = items;
         Recipes.recipes = new List<Recipe>();
         Liquids.Registry = new Dictionary<string, LiquidType>();
@@ -176,7 +166,7 @@ internal static class Smoke
         var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cases", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         EnglishFolders(Path.Combine(dir, "upgrade"));
-        TutorialTest(dir);
+        PluginLayoutTest(dir);
         var option = ModSettings.DebugOption(_ => { });
         var validate = typeof(CUCoreLib.Registries.ModOptionsRegistry).GetMethod("Validate",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
@@ -212,7 +202,7 @@ internal static class Smoke
             !Directory.Exists(Path.Combine(root, "配方")), "reload does not recreate Chinese directories");
     }
 
-    private static void TutorialTest(string dir)
+    private static void PluginLayoutTest(string dir)
     {
         string plugin = Path.Combine(dir, "插件目录", "ModifyItemAttributes.dll");
         var root = ConfigTree.BesidePlugin(plugin);
@@ -222,24 +212,7 @@ internal static class Smoke
         var sample = new ItemRow { Id = "addon", Name = "测试背包", ModId = "addon.test", Mod = "测试模组" };
         var path = tree.ItemPath(sample);
         Expect(path == Path.Combine(root, "Attributes", "测试模组", "测试背包.json") && Directory.Exists(Path.Combine(root, "Recipes")), "DLL sibling layout");
-        var courses = TutorialHandler.availableCourses;
-        int originalCount = courses.Count;
-        var language = new Dictionary<string, string> { ["tutitem.existing"] = "existing guide" };
-        Locale.currentLang = new Language { other = language };
-        var items = new Dictionary<string, ItemInfo>
-        {
-            ["bandage"] = new ItemInfo(), ["existing"] = new ItemInfo(),
-            ["addon"] = new CustomItemInfo { fullName = "测试背包", description = "收纳材料" }
-        };
-        int Sync() => ItemLessons.Sync(items, language, courses, errors.Add);
-        int added = Sync();
         if (errors.Count > 0) throw new Exception(string.Join("; ", errors));
-        Expect(added == 1 && ItemLessons.Ids.SequenceEqual(new[] { "addon" }) && language["tutitem.existing"] == "existing guide", "skip native bandage and existing tutorial entries");
-        Expect(courses.Count == originalCount + 1 && courses.Last().type == typeof(ItemGuideCourse) &&
-            Locale.GetOther(courses.Last().localeName) == "物品教程" && Locale.GetTutorial(ItemLessons.Prefix + "addon") == "收纳材料", "game course registry and Locale.GetTutorial resolve new item");
-        items.Add("late", new CustomItemInfo { fullName = "新物品" });
-        Expect(Sync() == 1 && Sync() == 0 && courses.Count == originalCount + 1 && ItemLessons.Ids.Contains("late"), "late item added once without duplicate courses");
-        Expect(ItemLessons.Details("addon", items["addon"], Array.Empty<Recipe>()).Contains("收纳材料"), "lesson displays registered item instructions");
     }
 
     private static void MultipleVariants(string root)
