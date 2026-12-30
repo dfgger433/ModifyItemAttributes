@@ -178,6 +178,8 @@ internal static class Smoke
         Items(Path.Combine(dir, "items.json"));
         PlaceholderTest(Path.Combine(dir, "placeholder"));
         RecipesTest(Path.Combine(dir, "recipes.json"));
+        DurabilityTest(Path.Combine(dir, "durability"));
+        AttributePageTest(Path.Combine(dir, "attribute-page"));
         MultipleVariants(Path.Combine(dir, "variants"));
         RoomTest();
         Console.WriteLine($"{passed} checks passed");
@@ -213,6 +215,148 @@ internal static class Smoke
         var path = tree.ItemPath(sample);
         Expect(path == Path.Combine(root, "Attributes", "测试模组", "测试背包.json") && Directory.Exists(Path.Combine(root, "Recipes")), "DLL sibling layout");
         if (errors.Count > 0) throw new Exception(string.Join("; ", errors));
+    }
+
+    private static void AttributePageTest(string root)
+    {
+        var errors = new List<string>();
+        var tree = new ConfigTree(root, errors.Add);
+        var bag = new CustomItemInfo { Container = new ContainerProperties { Capacity = 5, MaxWeightPerItem = 3, EncumbranceReduction = 1 } };
+        ((ItemInfo)bag).weight = 1;
+        Item.GlobalItems = new Dictionary<string, ItemInfo> { ["pack"] = bag };
+        var items = new ItemCatalog();
+        items.Load(tree, Item.GlobalItems, errors.Add);
+        if (errors.Count != 0) throw new Exception(string.Join("; ", errors));
+        var row = items.Draft("pack");
+        row.Weight = 2;
+        row.Capacity = 30;
+        row.EncumbranceReductionPercent = 20;
+        var path = items.Save(row);
+        Expect(((ItemInfo)bag).weight == 2 && bag.Container.Capacity == 30 && bag.Container.EncumbranceReduction == .8f &&
+            (float)JObject.Parse(File.ReadAllText(path))["weight"] == 2, "attribute page writes and applies bag and item fields");
+        row.Weight = -1;
+        Reject<InvalidDataException>(() => items.Save(row), "attribute page rejects invalid weight");
+        Expect(items.Draft("pack").Weight == 2 && ((ItemInfo)bag).weight == 2, "rejected attribute stays out of memory and disk");
+        var external = JObject.Parse(File.ReadAllText(path));
+        external["weight"] = 4;
+        File.WriteAllText(path, external.ToString());
+        Reject<IOException>(() => items.Save(items.Original("pack").Copy()), "stale attribute draft cannot overwrite external file");
+        items.Refresh(path);
+        Expect(items.Draft("pack").Weight == 4 && ((ItemInfo)bag).weight == 4, "attribute hot reload refreshes draft and effective value");
+        items.Save(items.Original("pack").Copy());
+        Expect(((ItemInfo)bag).weight == 1 && bag.Container.Capacity == 5, "attribute page can restore original values");
+    }
+
+    private static void DurabilityTest(string root)
+    {
+        static Item Tool(float condition)
+        {
+            var tool = (Item)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Item));
+            tool.condition = condition;
+            return tool;
+        }
+        static Recipe Source() => new Recipe { result = new RecipeResult { id = "bag" }, items = new List<RecipeItem>
+        { new RecipeItem(.9f) { specific = true, specificId = "tool", destroyItem = true } } };
+        var errors = new List<string>();
+        Item.GlobalItems = new Dictionary<string, ItemInfo> { ["bag"] = new ItemInfo(), ["tool"] = new ItemInfo() };
+        Recipes.recipes = new List<Recipe> { Source() };
+        var catalog = new RecipeCatalog(new ConfigTree(root, errors.Add));
+        catalog.Load(Recipes.recipes, errors.Add);
+        var entry = catalog.Entries.Single();
+        var recipe = entry.Target;
+        var row = entry.Snapshot();
+        var material = row.Ingredients[0];
+        var tool = Tool(.75f);
+        var match = new List<Item> { tool };
+        Expect(CraftRules.UseOriginal(recipe.items[0], tool) && recipe.items[0].destroyItem && recipe.items[0].minimumCondition == .9f,
+            "legacy ingredient without percent fields still uses vanilla behavior");
+        row.RecipeName = "缝制背包";
+        material.DurabilityCostPercent = 20;
+        catalog.Save(entry, row);
+        Expect(CraftRules.DisplayName(recipe, "背包") == "缝制背包 · 背包" && entry.Search.Contains("缝制背包") &&
+            entry.Snapshot().Ingredients[0].DurabilityCostPercent == 20 && !recipe.items[0].destroyItem,
+            "name and 20% cost apply without consuming the entire tool");
+        Expect(CraftRules.CanSpend(recipe, match) && !CraftRules.UseOriginal(recipe.items[0], tool) && tool.condition == .55f,
+            "75 percent becomes 55, not 60 or 35");
+        tool.condition = .19f;
+        Expect(!CraftRules.CanSpend(recipe, match) && tool.condition == .19f, "host rejects insufficient durability before any spend");
+        tool.condition = .20f;
+        Expect(CraftRules.CanSpend(recipe, match) && !CraftRules.UseOriginal(recipe.items[0], tool) && tool.condition == 0,
+            "exact 20 percent succeeds and leaves zero");
+        tool.condition = 1;
+        for (int i = 0; i < 5; i++)
+        {
+            if (!CraftRules.CanSpend(recipe, match)) throw new Exception("incorrect 20 percent boundary");
+            CraftRules.UseOriginal(recipe.items[0], tool);
+        }
+        Expect(tool.condition == 0 && !CraftRules.CanSpend(recipe, match), "five uses of 20 percent then reject");
+        material.DurabilityRequiredPercent = 60;
+        catalog.Save(entry, row);
+        tool.condition = .59f;
+        Expect(!CraftRules.CanSpend(recipe, match), "separate 60 percent requirement rejects 59");
+        tool.condition = .6f;
+        Expect(CraftRules.CanSpend(recipe, match) && !CraftRules.UseOriginal(recipe.items[0], tool) && tool.condition == .4f,
+            "requirement is not the cost");
+        var disk = JObject.Parse(File.ReadAllText(entry.Path));
+        disk[entry.Key]["recipeName"] = "备用做法";
+        disk[entry.Key]["ingredients"][0]["durabilityRequiredPercent"] = 5;
+        disk[entry.Key]["ingredients"][0]["durabilityCostPercent"] = 25;
+        File.WriteAllText(entry.Path, disk.ToString());
+        catalog.Refresh(entry.Path);
+        Expect(recipe.items[0].minimumCondition == .25f && CraftRules.Name(recipe) == "备用做法", "hot reload uses max of minimum and cost");
+        row = entry.Snapshot();
+        row.Ingredients.Add(row.Ingredients[0]);
+        catalog.Save(entry, row);
+        match.Add(tool);
+        tool.condition = .49f;
+        Expect(!CraftRules.CanSpend(recipe, match) && tool.condition == .49f, "two rows sharing a tool reserve total cost before spending");
+        tool.condition = .5f;
+        Expect(CraftRules.CanSpend(recipe, match), "shared tool can pay both at exact boundary");
+        foreach (var part in recipe.items) CraftRules.UseOriginal(part, tool);
+        Expect(tool.condition == 0, "shared item costs paid once per row");
+        row.Ingredients[0].DurabilityCostPercent = 101;
+        Reject<InvalidDataException>(() => catalog.Save(entry, row), "invalid durability percentage rejected before save");
+        row = entry.Snapshot();
+        row.Ingredients[0].IsLiquid = true;
+        Reject<InvalidDataException>(() => catalog.Save(entry, row), "liquid cannot also pay durability");
+        var quality = new MaterialRow { QualityId = "cutting", QualityAmount = 1, DurabilityRequiredPercent = 30, DurabilityCostPercent = 0 };
+        var qualityItem = quality.Build(0, (_, _) => true, _ => true);
+        tool.condition = .3f;
+        Expect(!CraftRules.UseOriginal(qualityItem, tool) && tool.condition == .3f, "zero cost on quality tool checks only");
+        Recipes.recipes = new List<Recipe> { Source() };
+        catalog = new RecipeCatalog(new ConfigTree(root, errors.Add));
+        catalog.Load(Recipes.recipes, errors.Add);
+        var restored = catalog.Entries.Single();
+        Expect(errors.Count == 0 && restored.Key == entry.Key && CraftRules.Name(restored.Target) == "备用做法" &&
+            restored.Snapshot().Ingredients.All(m => m.DurabilityCostPercent == 25), "restart preserves names and both costs under original key");
+        var extra = new Recipe { index = 1, result = new RecipeResult { id = "tool" }, items = new List<RecipeItem>
+        { new RecipeItem { specific = true, specificId = "bag" } } };
+        Recipes.recipes.Add(extra);
+        catalog.Load(Recipes.recipes, errors.Add);
+        var defs = new ItemCatalog();
+        var state = JsonConvert.DeserializeObject<RoomState>(JsonConvert.SerializeObject(RoomState.Capture(defs, catalog, "room", 2)));
+        var clientRecipe = Source();
+        clientRecipe.index = 1;
+        extra.index = 0;
+        Recipes.recipes = new List<Recipe> { extra, clientRecipe };
+        var joining = new RecipeCatalog(null);
+        joining.BindRemote(Recipes.recipes);
+        state.Apply(defs, joining);
+        Expect(Recipes.recipes[0] == clientRecipe && clientRecipe.index == 0 && extra.index == 1 && CraftRules.Name(clientRecipe) == "备用做法" &&
+            CraftRules.For(clientRecipe.items[1]).CostPercent == 25, "late client with reversed order applies host recipe IDs, names and costs");
+        tool.condition = .49f;
+        Expect(!CraftRules.CanSpend(clientRecipe, match), "client and server agree on repeated-tool refusal");
+        state.Recipes[0].Ingredients[0].DurabilityCostPercent = -1;
+        Reject<InvalidDataException>(() => state.Apply(defs, joining), "network rejects malformed durability atomically");
+        Expect(CraftRules.For(clientRecipe.items[0]).CostPercent == 25, "bad packet does not replace last valid rule");
+        Recipes.recipes.Reverse();
+        Expect(joining.FollowGameOrder() && joining.Entries[0].Target == extra && clientRecipe.index == 1 && extra.index == 0,
+            "live recipe reorder updates both identities and indices");
+        var original = restored.Original;
+        original.Prepare(clientRecipe, (_, _) => true, _ => true)();
+        Expect(CraftRules.Name(clientRecipe) == null && CraftRules.For(clientRecipe.items[0]) == null && clientRecipe.items[0].destroyItem,
+            "clearing custom settings restores native matching and consumption");
+        RecipeOrder.Clear();
     }
 
     private static void MultipleVariants(string root)
@@ -386,17 +530,29 @@ internal static class Smoke
         peer.Tick(2);
         Expect(!peer.BlockCraft && clientRecipes[0].result.amount == 5, "join receives host state through request/response");
         hostRecipes[0].result.amount = 7;
+        var updated = host.Entries[0].Snapshot();
+        updated.RecipeName = "修补背包";
+        updated.Ingredients[0].DurabilityRequiredPercent = 35;
+        updated.Ingredients[0].DurabilityCostPercent = 20;
+        updated.Prepare(hostRecipes[0], (_, _) => true, _ => true)();
         server.Modified(3);
         server.Tick(4);
         peer.ReceiveHint(lastHint);
         Expect(peer.BlockCraft, "host revision invalidates client until refreshed");
         peer.Tick(5);
         Expect(!peer.BlockCraft && clientRecipes[0].result.amount == 7, "reliable host hint refreshes connected client");
+        Expect(CraftRules.Name(clientRecipes[0]) == "修补背包" && CraftRules.For(clientRecipes[0].items[0]).CostPercent == 20 &&
+            clientRecipes[0].items[0].minimumCondition == .35f && !clientRecipes[0].items[0].destroyItem,
+            "host hot edit sends name, minimum, cost and retention to connected client");
         peer.Restore();
+        Expect(CraftRules.Name(clientRecipes[0]) == null && CraftRules.For(clientRecipes[0].items[0]) == null,
+            "leaving a session removes host-only name and durability rules");
         var late = JoiningPlayer();
         late.Bind(items, client, true);
         late.Tick(10);
         Expect(!late.BlockCraft && clientRecipes[0].result.amount == 7, "late join receives latest cached revision");
+        Expect(CraftRules.Name(clientRecipes[0]) == "修补背包" && CraftRules.For(clientRecipes[0].items[0]).RequiredPercent == 35,
+            "late join receives named recipe and durability requirement");
         hostRecipes[0].result.amount = 8;
         server.Modified(11);
         late.Tick(19);
@@ -488,6 +644,7 @@ internal static class Smoke
     {
         Recipes.SetUpRecipes();
         var all = Recipes.recipes;
+        Expect(RecipeRow.Capture(all[0], null, "rope").Key() == "rope:ede0bc119c212dd5ea52cccc", "existing 1.4.1 vanilla JSON key remains stable");
         Expect(all.Count > 10, "game initialized " + all.Count + " vanilla recipes");
         Item.GlobalItems = new Dictionary<string, ItemInfo>();
         foreach (var recipe in all)
