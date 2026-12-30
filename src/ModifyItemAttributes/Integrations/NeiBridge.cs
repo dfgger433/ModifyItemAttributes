@@ -17,10 +17,87 @@ internal static partial class NeiBridge
     private static readonly Color32 ShadowInk = new(0x19, 0x18, 0x27, 255);
     private static Func<Recipe, bool> isDeleted;
     private static PropertyInfo sharedCatalog, recipeInputs, ingredientMinCondition, quantityLiquid;
-    private static MethodInfo invalidateCatalog, inputCaption, slotAmountMethod;
+    private static PropertyInfo slotLabelSizeProp, neiStylesProp;
+    private static FieldInfo overlayInkField, shadowInkField, slotStrokeField, slotOutlineField;
+    private static MethodInfo invalidateCatalog, inputCaption, slotAmountMethod, paintSlotValueMethod, neiLabelBySizeMethod;
     private static Font badgeFont;
     private static GUIStyle[] badgeStyles;
+    private static int badgeStylesMaxSize;
     private static readonly GUIContent MeasureContent = new();
+
+    internal static int MaxBadgeFontSize(int neiSlotLabelSize) => Math.Max(4, Math.Min(13, neiSlotLabelSize));
+
+    private static Color ReadColorField(FieldInfo field, Color fallback)
+    {
+        if (field == null) return fallback;
+        try
+        {
+            var value = field.GetValue(null);
+            if (value is Color32 c32) return c32;
+            if (value is Color c) return c;
+        }
+        catch { }
+        return fallback;
+    }
+
+    private static Color CurrentOverlayInk => ReadColorField(overlayInkField, OverlayInk);
+
+    private static int CurrentSlotLabelSize()
+    {
+        if (slotLabelSizeProp != null)
+        {
+            try
+            {
+                if (slotLabelSizeProp.GetValue(null) is int size && size > 0) return MaxBadgeFontSize(size);
+            }
+            catch { }
+        }
+        return 7;
+    }
+
+    private static float CurrentStroke()
+    {
+        if (slotStrokeField != null)
+        {
+            try
+            {
+                if (slotStrokeField.GetValue(null) is float stroke && stroke >= 0f) return stroke;
+            }
+            catch { }
+        }
+        return paintSlotValueMethod != null ? 1f : 0f;
+    }
+
+    private static GUIStyle GetNeiLabelStyle(TextAnchor alignment, int size)
+    {
+        if (neiStylesProp == null) return null;
+        try
+        {
+            var styles = neiStylesProp.GetValue(null);
+            if (styles == null) return null;
+            if (neiLabelBySizeMethod == null)
+                neiLabelBySizeMethod = AccessTools.Method(styles.GetType(), "Label", new[] { typeof(TextAnchor), typeof(bool), typeof(int) });
+            if (slotOutlineField == null)
+                slotOutlineField = AccessTools.Field(styles.GetType(), "SlotOutline");
+            return neiLabelBySizeMethod?.Invoke(styles, new object[] { alignment, false, size }) as GUIStyle;
+        }
+        catch { return null; }
+    }
+
+    private static Color CurrentOutlineColor()
+    {
+        if (neiStylesProp != null && slotOutlineField != null)
+        {
+            try
+            {
+                var styles = neiStylesProp.GetValue(null);
+                if (styles != null && slotOutlineField.GetValue(styles) is GUIStyle outline)
+                    return outline.normal.textColor;
+            }
+            catch { }
+        }
+        return CurrentStroke() > 0f ? Color.black : ReadColorField(shadowInkField, ShadowInk);
+    }
 
     internal static bool Installed { get; private set; }
     internal static bool HandlesIngredient(object ingredient) => ingredient != null && IngredientRules.TryGetValue(ingredient, out _);
@@ -70,6 +147,13 @@ internal static partial class NeiBridge
 
             var skinType = AccessTools.TypeByName("NotEnoughItems.NeiSkin");
             slotAmountMethod = skinType == null ? null : AccessTools.Method(skinType, "SlotAmount");
+            slotLabelSizeProp = skinType == null ? null : AccessTools.Property(skinType, "SlotLabelSize");
+            neiStylesProp = skinType == null ? null : AccessTools.Property(skinType, "Styles");
+            overlayInkField = skinType == null ? null : AccessTools.Field(skinType, "OverlayInk");
+            shadowInkField = skinType == null ? null : AccessTools.Field(skinType, "Shadow");
+            paintSlotValueMethod = skinType == null ? null : AccessTools.Method(skinType, "PaintSlotValue", new[] { typeof(Rect), typeof(GUIStyle), typeof(GUIContent) });
+            var slotLayoutType = AccessTools.TypeByName("NotEnoughItems.SlotConditionLayout");
+            slotStrokeField = slotLayoutType == null ? null : AccessTools.Field(slotLayoutType, "Stroke");
             var slotLabels = skinType == null ? null : AccessTools.Method(skinType, "SlotLabels");
             if (slotLabels != null && slotLabels.GetParameters().Length == 7 && inputCaption != null)
                 harmony.Patch(slotLabels, prefix: new HarmonyMethod(typeof(NeiBridge), nameof(DrawReadableSlotLabels)) { priority = Priority.First });
@@ -119,7 +203,16 @@ internal static partial class NeiBridge
         invalidateCatalog = null;
         inputCaption = null;
         slotAmountMethod = null;
+        slotLabelSizeProp = null;
+        neiStylesProp = null;
+        overlayInkField = null;
+        shadowInkField = null;
+        slotStrokeField = null;
+        slotOutlineField = null;
+        paintSlotValueMethod = null;
+        neiLabelBySizeMethod = null;
         badgeStyles = null;
+        badgeStylesMaxSize = 0;
         if (badgeFont) UnityEngine.Object.Destroy(badgeFont);
         badgeFont = null;
     }
@@ -222,12 +315,13 @@ internal static partial class NeiBridge
         bool hasToggle = !string.IsNullOrEmpty(__5);
 
         var regions = new NeiSlotRegions(__0, hasAmount, amountIsLiquid, hasCorner, hasToggle, __6, hasAlert);
+        var ink = CurrentOverlayInk;
         if (hasToggle)
-            DrawTextBadge(regions.TopToggle, __5, __5, OverlayInk, alignRight: true);
+            DrawTextBadge(regions.TopToggle, __5, __5, ink, alignRight: true);
         DrawTextBadge(regions.TopCondition, spec.Value.PrimaryText, spec.Value.CompactText,
-            OverlayInk, alignRight: false);
+            ink, alignRight: false);
         if (hasCorner && regions.BottomCorner.width > 1f)
-            DrawTextBadge(regions.BottomCorner, corner, corner, OverlayInk, alignRight: false);
+            DrawTextBadge(regions.BottomCorner, corner, corner, ink, alignRight: false);
         if (hasAmount && slotAmountMethod != null)
         {
             try { slotAmountMethod.Invoke(null, new[] { (object)regions.AmountSlot, __2 }); } catch { }
@@ -235,12 +329,14 @@ internal static partial class NeiBridge
         return false;
     }
 
-    private static void EnsureBadgeStyles()
+    private static void EnsureBadgeStyles(int maxSize)
     {
-        if (badgeStyles != null && badgeFont) return;
-        badgeFont = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "Arial" }, 12);
-        badgeStyles = new GUIStyle[10];
-        for (int size = 4; size <= 8; size++)
+        if (badgeStyles != null && badgeFont && badgeStylesMaxSize >= maxSize) return;
+        if (!badgeFont)
+            badgeFont = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "Arial" }, 12);
+        badgeStyles = new GUIStyle[maxSize + 1];
+        badgeStylesMaxSize = maxSize;
+        for (int size = 4; size <= maxSize; size++)
         {
             badgeStyles[size] = new GUIStyle
             {
@@ -259,46 +355,73 @@ internal static partial class NeiBridge
     private static void DrawTextBadge(Rect region, string primary, string compact, Color ink, bool alignRight)
     {
         if (region.width <= 2f || region.height <= 2f || string.IsNullOrEmpty(primary)) return;
-        EnsureBadgeStyles();
-        if (TryFitText(region, primary, out int size, out Vector2 measured))
+        int maxSize = CurrentSlotLabelSize();
+        var alignment = alignRight ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
+        bool useNeiStyle = GetNeiLabelStyle(alignment, maxSize) != null;
+        if (!useNeiStyle) EnsureBadgeStyles(maxSize);
+        if (TryFitText(region, primary, maxSize, alignment, useNeiStyle, out GUIStyle chosenStyle, out Vector2 measured))
         {
-            PaintText(region, primary, size, measured, ink, alignRight);
+            PaintText(region, primary, chosenStyle, measured, ink, alignRight, useNeiStyle);
             return;
         }
-        if (!string.IsNullOrEmpty(compact) && compact != primary && TryFitText(region, compact, out size, out measured))
-            PaintText(region, compact, size, measured, ink, alignRight);
+        if (!string.IsNullOrEmpty(compact) && compact != primary &&
+            TryFitText(region, compact, maxSize, alignment, useNeiStyle, out chosenStyle, out measured))
+            PaintText(region, compact, chosenStyle, measured, ink, alignRight, useNeiStyle);
     }
 
-    private static bool TryFitText(Rect region, string text, out int chosenSize, out Vector2 chosenMeasure)
+    private static bool TryFitText(Rect region, string text, int maxSize, TextAnchor alignment, bool useNeiStyle,
+        out GUIStyle chosenStyle, out Vector2 chosenMeasure)
     {
         MeasureContent.text = text;
-        float maxTextW = Math.Max(0f, region.width - 3f);
-        float maxTextH = Math.Max(0f, region.height);
-        for (int size = 7; size >= 4; size--)
+        float stroke = CurrentStroke();
+        float maxTextW = Math.Max(0f, region.width - 2f * stroke - 1f);
+        float maxTextH = Math.Max(0f, region.height - 2f * stroke);
+        for (int size = maxSize; size >= 4; size--)
         {
-            var style = badgeStyles[size];
+            var style = useNeiStyle ? GetNeiLabelStyle(alignment, size) : badgeStyles[size];
+            if (style == null) continue;
             var measured = style.CalcSize(MeasureContent);
             if (measured.x <= maxTextW && measured.y <= maxTextH)
             {
-                chosenSize = size;
+                chosenStyle = style;
                 chosenMeasure = measured;
                 return true;
             }
         }
-        chosenSize = 0;
+        chosenStyle = null;
         chosenMeasure = default;
         return false;
     }
 
-    private static void PaintText(Rect region, string text, int size, Vector2 measured, Color ink, bool alignRight)
+    private static void PaintText(Rect region, string text, GUIStyle style, Vector2 measured, Color ink, bool alignRight, bool useNeiStyle)
     {
         var bounds = NeiSlotRegions.FitPill(region, measured, alignRight, padX: 0f, padY: 0f);
         if (bounds.width <= 1f || bounds.height <= 1f) return;
-        var style = badgeStyles[size];
         MeasureContent.text = text;
-        var shadowRect = new Rect(bounds.x + 1f, bounds.y + 1f, bounds.width, bounds.height);
-        style.normal.textColor = ShadowInk;
-        style.Draw(shadowRect, MeasureContent, false, false, false, false);
+        if (useNeiStyle && paintSlotValueMethod != null)
+        {
+            try
+            {
+                paintSlotValueMethod.Invoke(null, new object[] { bounds, style, MeasureContent });
+                return;
+            }
+            catch { }
+        }
+        float stroke = CurrentStroke();
+        if (stroke > 0f)
+        {
+            style.normal.textColor = CurrentOutlineColor();
+            style.Draw(new Rect(bounds.x - stroke, bounds.y, bounds.width, bounds.height), MeasureContent, false, false, false, false);
+            style.Draw(new Rect(bounds.x + stroke, bounds.y, bounds.width, bounds.height), MeasureContent, false, false, false, false);
+            style.Draw(new Rect(bounds.x, bounds.y - stroke, bounds.width, bounds.height), MeasureContent, false, false, false, false);
+            style.Draw(new Rect(bounds.x, bounds.y + stroke, bounds.width, bounds.height), MeasureContent, false, false, false, false);
+        }
+        else
+        {
+            var shadowRect = new Rect(bounds.x + 1f, bounds.y + 1f, bounds.width, bounds.height);
+            style.normal.textColor = ReadColorField(shadowInkField, ShadowInk);
+            style.Draw(shadowRect, MeasureContent, false, false, false, false);
+        }
         style.normal.textColor = ink;
         style.Draw(bounds, MeasureContent, false, false, false, false);
     }

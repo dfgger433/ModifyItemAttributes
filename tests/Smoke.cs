@@ -1128,5 +1128,6 @@ internal static class Smoke
         catalog.Load(Recipes.recipes, errors.Add);
         catalog.Load(Recipes.recipes, errors.Add);
         Expect(catalog.Entries.Count == before + 1 && File.Exists(Path.Combine(root, "Recipes", "原版", "新增物品.json")), "late recipe generated once without re-keying existing edits");
+        Expect(NeiBridge.MaxBadgeFontSize(0) == 4 && NeiBridge.MaxBadgeFontSize(10) == 10 && NeiBridge.MaxBadgeFontSize(20) == 13, "NEI slot label size clamped cleanly to 4..13");
     }
 }

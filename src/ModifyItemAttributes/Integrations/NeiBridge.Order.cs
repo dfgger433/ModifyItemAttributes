@@ -113,7 +113,7 @@ internal static partial class NeiBridge
     {
         if (string.IsNullOrEmpty(__state) || Event.current?.type != EventType.Repaint) return;
         var regions = new NeiSlotRegions(__0, true, false, false, false, false, false);
-        DrawTextBadge(regions.TopCondition, __state, __state, OverlayInk, alignRight: false);
+        DrawTextBadge(regions.TopCondition, __state, __state, CurrentOverlayInk, alignRight: false);
     }
 
     private static void BeginStorage(object __2, out RecipeDisplay __state)
