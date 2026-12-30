@@ -10,7 +10,6 @@ namespace ModifyItemAttributes;
 internal static partial class NeiBridge
 {
     private const string SourceId = "local.modifyitemattributes";
-    private const string CustomCategoryId = "mia:custom";
 
     internal static bool UsingOfficialApi { get; private set; }
 
@@ -90,92 +89,16 @@ internal static partial class NeiBridge
 
     internal static void SyncRecipes(IEnumerable<Recipe> recipes)
     {
-        if (!UsingOfficialApi || apiReplaceSource == null) return;
+        if (!UsingOfficialApi) return;
         try
         {
-            var catList = CreateList(categoryType);
-            var recList = CreateList(recipeApiType);
-
-            if (recipes != null)
-            {
-                bool chinese = MiaText.IsChinese;
-                bool anyCustom = false;
-                int idx = 0;
-                foreach (var native in recipes)
-                {
-                    idx++;
-                    if (native?.result == null) continue;
-                    if (isDeleted?.Invoke(native) == true) continue;
-
-                    bool hasName = CraftRules.Name(native) != null;
-                    var resultRule = CraftRules.ResultRule(native);
-                    bool hasEditedOutput = CraftRules.IsEditedOutput(native.result);
-                    bool hasItemRule = native.items?.Exists(i => CraftRules.For(i) != null) == true;
-                    if (!hasName && resultRule == null && !hasEditedOutput && !hasItemRule) continue;
-
-                    anyCustom = true;
-                    string recipeId = $"{SourceId}:{idx}:{native.result.id}";
-                    string recipeName = CraftRules.Name(native) ?? native.fullName ?? native.result.id;
-                    string description = BuildRecipeDescription(native, resultRule, chinese);
-
-                    var inputs = CreateList(ingredientCtor.DeclaringType);
-                    if (native.items != null)
-                    {
-                        foreach (var item in native.items)
-                        {
-                            if (item == null) continue;
-                            bool specific = item.specific && !string.IsNullOrWhiteSpace(item.specificId);
-                            string itemId = specific ? item.specificId : string.Empty;
-                            float amount = item.isLiquid ? item.minimumCondition :
-                                (!specific && item.quality != null ? item.quality.amount : 1f);
-                            if (amount <= 0f || float.IsNaN(amount) || float.IsInfinity(amount)) amount = 1f;
-                            bool isCatalyst = !item.destroyItem;
-                            string qualityId = specific ? null : item.quality?.id;
-                            float minCond = item.isLiquid ? 0f : item.minimumCondition;
-                            string ignoredId = string.IsNullOrEmpty(item.ignoredId) ? null : item.ignoredId;
-                            var rule = CraftRules.For(item);
-                            string ingLabel = BuildIngredientLabel(rule, chinese);
-
-                            inputs.Add(ingredientCtor.Invoke(new object[]
-                            {
-                                itemId, amount, item.isLiquid, isCatalyst, !specific,
-                                qualityId, minCond, ignoredId, ingLabel, null
-                            }));
-                        }
-                    }
-
-                    var outputs = CreateList(outputCtor.DeclaringType);
-                    int outAmount = native.result.isLiquid
-                        ? Math.Max(1, (int)Math.Round(native.result.resultCondition))
-                        : Math.Max(1, native.result.amount);
-                    string outLabel = resultRule != null ? SignedPercent(resultRule.DeltaPercent) : null;
-                    outputs.Add(outputCtor.Invoke(new object[]
-                    {
-                        native.result.id, outAmount, native.result.isLiquid,
-                        native.result.resultCondition, outLabel
-                    }));
-
-                    recList.Add(recipeCtor.Invoke(new object[]
-                    {
-                        recipeId, CustomCategoryId, inputs, outputs,
-                        null, recipeName, description, SourceId
-                    }));
-                }
-
-                if (anyCustom)
-                {
-                    string catName = chinese ? "自定义配方" : "Custom Recipes";
-                    string catDesc = chinese
-                        ? "由 ModifyItemAttributes 注册或修改的配方。"
-                        : "Recipes registered or modified by ModifyItemAttributes.";
-                    catList.Add(categoryCtor.Invoke(new object[]
-                    {
-                        CustomCategoryId, catName, null, catDesc, null, SourceId
-                    }));
-                }
-            }
-
-            apiReplaceSource.Invoke(null, new object[] { SourceId, catList, recList });
+            // Keep custom/modified recipes in the game's native Recipes list so NEI shows
+            // them under its normal crafting category/source instead of a separate mia:custom tab.
+            if (apiClearSource != null)
+                apiClearSource.Invoke(null, new object[] { SourceId });
+            else if (apiReplaceSource != null && categoryType != null && recipeApiType != null)
+                apiReplaceSource.Invoke(null, new object[] { SourceId, CreateList(categoryType), CreateList(recipeApiType) });
+            apiRefresh?.Invoke(null, null);
         }
         catch
         {
