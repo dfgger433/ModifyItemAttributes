@@ -11,7 +11,7 @@ namespace ModifyItemAttributes;
 // The only network input is a host snapshot. It never contains paths or writes the client's files.
 internal sealed class RoomState
 {
-    public const int Protocol = 3;
+    public const int Protocol = 4;
     public int Version = Protocol;
     public string Room;
     public long Revision;

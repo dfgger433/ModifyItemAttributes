@@ -586,6 +586,52 @@ internal static class Smoke
         original.Prepare(clientRecipe, (_, _) => true, _ => true)();
         Expect(CraftRules.Name(clientRecipe) == null && CraftRules.For(clientRecipe.items[0]) == null && clientRecipe.items[0].destroyItem,
             "clearing custom settings restores native matching and consumption");
+
+        // Signed percentage parser: unsigned defaults to +, +/- supported, invalid rejected.
+        Expect(CraftRules.ParseSignedPercent("+20", "t") == 20f &&
+               CraftRules.ParseSignedPercent("-20", "t") == -20f &&
+               CraftRules.ParseSignedPercent("20", "t") == 20f &&
+               CraftRules.ParseSignedPercent("0", "t") == 0f &&
+               CraftRules.ParseSignedPercent("  ", "t") == null,
+            "signed percent parser treats unsigned as positive and handles zero/blank");
+        Reject<InvalidDataException>(() => CraftRules.ParseSignedPercent("++20", "t"), "signed parser rejects double sign");
+        Reject<InvalidDataException>(() => CraftRules.ParseSignedPercent("abc", "t"), "signed parser rejects non-numeric");
+        Reject<InvalidDataException>(() => CraftRules.ParseSignedPercent("101", "t"), "signed parser rejects > 100");
+        Reject<InvalidDataException>(() => CraftRules.ParseSignedPercent("-101", "t"), "signed parser rejects < -100");
+
+        // Output durability delta (+ increases, - decreases, clamped to [0, 1]).
+        Expect(Math.Abs(CraftRules.ApplyDelta(0.5f, 20f) - 0.7f) < 1e-6f &&
+               Math.Abs(CraftRules.ApplyDelta(0.8f, -20f) - 0.6f) < 1e-6f &&
+               CraftRules.ApplyDelta(0.9f, 30f) == 1f &&
+               CraftRules.ApplyDelta(0.1f, -30f) == 0f,
+            "output durability delta adds/subtracts and clamps to [0, 1]");
+        var deltaRow = new RecipeRow
+        {
+            ResultId = "bag", Amount = 1, ResultCondition = 0.5f, ResultDurabilityDeltaPercent = 20f,
+            Category = "Materials", Ingredients = new List<MaterialRow> { new MaterialRow { ItemId = "tool", MinimumCondition = 0f, DestroyItem = true } }
+        };
+        var deltaTarget = new Recipe();
+        deltaRow.Prepare(deltaTarget, (_, _) => true, _ => true)();
+        Expect(Math.Abs(deltaTarget.result.resultCondition - 0.7f) < 1e-6f &&
+               CraftRules.ResultRule(deltaTarget)?.BaseCondition == 0.5f &&
+               CraftRules.ResultRule(deltaTarget)?.DeltaPercent == 20f,
+            "recipe prepare applies output durability delta while preserving base condition");
+        deltaRow.IsLiquid = true;
+        Reject<InvalidDataException>(() => deltaRow.Prepare(deltaTarget, (_, _) => true, _ => true), "liquid output rejects durability delta");
+
+        // Blank recipe creation & save.
+        var blankDraft = RecipeCatalog.NewBlankDraft();
+        Expect(blankDraft.ResultId == "" && blankDraft.Ingredients.Count == 1 && blankDraft.Ingredients[0].ItemId == "",
+            "NewBlankDraft starts truly blank with empty product ID and empty ingredient");
+        Reject<InvalidDataException>(() => catalog.AddBlank(blankDraft), "AddBlank rejects empty product ID");
+        blankDraft.ResultId = "nonexistent_item";
+        Reject<InvalidDataException>(() => catalog.AddBlank(blankDraft), "AddBlank rejects unknown product ID");
+        blankDraft.ResultId = "bag";
+        blankDraft.Ingredients[0].ItemId = "tool";
+        blankDraft.ResultDurabilityDeltaPercent = -20f;
+        var blankAdded = catalog.AddBlank(blankDraft);
+        Expect(blankAdded.Custom && blankAdded.ResultId == "bag" && Math.Abs(blankAdded.Target.result.resultCondition - 0.8f) < 1e-6f,
+            "AddBlank saves valid blank recipe to target item file with output durability delta");
         RecipeOrder.Clear();
     }
 

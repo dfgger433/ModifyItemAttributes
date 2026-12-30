@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Runtime.CompilerServices;
 
 namespace ModifyItemAttributes;
@@ -10,8 +12,21 @@ internal sealed class CraftRules
 {
     private static readonly ConditionalWeakTable<RecipeItem, CraftRules> Rules = new();
     private static readonly ConditionalWeakTable<Recipe, string> Names = new();
+    private static readonly ConditionalWeakTable<Recipe, ResultDurabilityRule> ResultRules = new();
     private static readonly ConditionalWeakTable<List<Item>, Budget> Matching = new();
     [ThreadStatic] private static bool findingAlternative;
+
+    internal sealed class ResultDurabilityRule
+    {
+        internal readonly float BaseCondition;
+        internal readonly float DeltaPercent;
+
+        internal ResultDurabilityRule(float baseCondition, float deltaPercent)
+        {
+            BaseCondition = baseCondition;
+            DeltaPercent = deltaPercent;
+        }
+    }
 
     internal readonly float? RequiredPercent, CostPercent;
     internal readonly float LegacyMinimum;
@@ -32,6 +47,43 @@ internal sealed class CraftRules
     {
         Names.Remove(recipe);
         if (!string.IsNullOrWhiteSpace(name)) Names.Add(recipe, name.Trim());
+    }
+
+    internal static ResultDurabilityRule ResultRule(Recipe recipe) =>
+        recipe != null && ResultRules.TryGetValue(recipe, out var rule) ? rule : null;
+
+    internal static void SetResultRule(Recipe recipe, float baseCondition, float? deltaPercent)
+    {
+        ResultRules.Remove(recipe);
+        if (deltaPercent.HasValue)
+            ResultRules.Add(recipe, new ResultDurabilityRule(baseCondition, deltaPercent.Value));
+    }
+
+    internal static float ApplyDelta(float baseCondition, float deltaPercent) =>
+        Math.Max(0f, Math.Min(1f, (float)((decimal)baseCondition + (decimal)deltaPercent / 100m)));
+
+    /// <summary>Parses a signed percentage string like "+20", "-20", or "20" (unsigned defaults to positive).</summary>
+    internal static float? ParseSignedPercent(string raw, string label)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string text = raw.Trim();
+        int sign = 1;
+        if (text[0] == '+')
+        {
+            text = text.Substring(1);
+        }
+        else if (text[0] == '-')
+        {
+            sign = -1;
+            text = text.Substring(1);
+        }
+        if (text.Length == 0 || text[0] == '+' || text[0] == '-' ||
+            !float.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var magnitude) ||
+            float.IsNaN(magnitude) || float.IsInfinity(magnitude) || magnitude > 100f)
+        {
+            throw new InvalidDataException(label + "：请输入 -100 到 +100 的数字，未填符号默认为 +。");
+        }
+        return magnitude == 0f ? 0f : sign * magnitude;
     }
 
     internal static CraftRules For(RecipeItem item) => item != null && Rules.TryGetValue(item, out var rule) ? rule : null;

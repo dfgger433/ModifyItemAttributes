@@ -61,13 +61,16 @@ internal sealed class RecipeRow
     public bool Disabled;
     public int Amount, Intelligence;
     public float ResultCondition;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public float? ResultDurabilityDeltaPercent;
     public List<MaterialRow> Ingredients;
 
     internal static RecipeRow Capture(Recipe recipe, string guid, string owner) => new()
     {
         ModId = guid, Mod = owner, ResultId = recipe.result.id, Amount = recipe.result.amount,
         RecipeName = CraftRules.Name(recipe),
-        ResultCondition = recipe.result.resultCondition, IsLiquid = recipe.result.isLiquid,
+        ResultCondition = CraftRules.ResultRule(recipe)?.BaseCondition ?? recipe.result.resultCondition,
+        ResultDurabilityDeltaPercent = CraftRules.ResultRule(recipe)?.DeltaPercent,
+        IsLiquid = recipe.result.isLiquid,
         DontDrainResultLiquid = recipe.result.dontDrainResultLiquid, Category = recipe.category.ToString(),
         IsRepair = recipe.isRepair, SpecialKnown = recipe.specialKnown, Intelligence = recipe.INT,
         Ingredients = recipe.items?.Select(MaterialRow.Capture).ToList()
@@ -100,6 +103,11 @@ internal sealed class RecipeRow
         Check.Require(Amount >= 1 && Amount <= 9999, "产量范围为 1–9999。");
         Check.Require(Intelligence >= 0 && Intelligence <= 999, "智力范围为 0–999。");
         Check.Range(ResultCondition, "产物状态或毫升数", 0, IsLiquid ? 10000000 : 1);
+        if (ResultDurabilityDeltaPercent.HasValue)
+        {
+            Check.Require(!IsLiquid, "液体产物不支持耐久增减，请清空产出耐久 ±%。");
+            Check.Range(ResultDurabilityDeltaPercent, "产出耐久 ±%", -100, 100);
+        }
         Check.Require(Enum.TryParse<Recipes.RecipeCategory>(Category, true, out var category) &&
             (Enum.IsDefined(typeof(Recipes.RecipeCategory), category) || category == target.category), "无效分类：" + Category);
         Check.Require(Ingredients != null && Ingredients.Count > 0 && Ingredients.Count <= 256, "请保留 1–256 行材料。");
@@ -109,7 +117,10 @@ internal sealed class RecipeRow
             Check.Require(Ingredients[i] != null, "材料行不能为空。");
             items.Add(Ingredients[i].Build(i, exists, qualityExists));
         }
-        var result = new RecipeResult { id = ResultId, amount = Amount, resultCondition = ResultCondition,
+        float baseCondition = ResultCondition;
+        float? delta = ResultDurabilityDeltaPercent;
+        float effectiveCondition = !IsLiquid && delta.HasValue ? CraftRules.ApplyDelta(baseCondition, delta.Value) : baseCondition;
+        var result = new RecipeResult { id = ResultId, amount = Amount, resultCondition = effectiveCondition,
             isLiquid = IsLiquid, dontDrainResultLiquid = DontDrainResultLiquid };
         return () =>
         {
@@ -121,6 +132,7 @@ internal sealed class RecipeRow
             target.isRepair = IsRepair;
             target.specialKnown = SpecialKnown;
             CraftRules.Rename(target, name);
+            CraftRules.SetResultRule(target, baseCondition, !IsLiquid ? delta : null);
         };
     }
 }
@@ -450,6 +462,36 @@ internal sealed class RecipeCatalog
         return new RecipeRow { ResultId = source.Product.Id, Mod = source.Product.Mod, ModId = source.Product.ModId,
             Amount = 1, ResultCondition = 1, Category = "Materials", Ingredients = new List<MaterialRow>
             { new MaterialRow { ItemId = "", MinimumCondition = 1, DestroyItem = true, IgnoredId = source.Product.Id } } };
+    }
+
+    internal static RecipeRow NewBlankDraft() => new()
+    {
+        ResultId = "",
+        Amount = 1,
+        ResultCondition = 1,
+        Category = "Materials",
+        Ingredients = new List<MaterialRow>
+        {
+            new MaterialRow { ItemId = "", MinimumCondition = 0, DestroyItem = true }
+        }
+    };
+
+    internal RecipeEntry AddBlank(RecipeRow row)
+    {
+        Check.Require(row != null && !string.IsNullOrWhiteSpace(row.ResultId), "请填写产物 ID。");
+        row.ResultId = row.ResultId.Trim();
+        Check.Require(Exists(row.ResultId, row.IsLiquid), "找不到产物：" + row.ResultId);
+        var target = Display.FirstOrDefault(e => e.ResultId == row.ResultId && e.Liquid == row.IsLiquid);
+        if (target == null)
+            target = Removed.FirstOrDefault(e => e.ResultId == row.ResultId && e.Liquid == row.IsLiquid);
+        JsonCatalog<RecipeRow> file = null;
+        Check.Require(target != null && files.TryGetValue(target.Path, out file), "找不到该产物的配方文件，请先热重载。");
+        row.Mod = target.Product?.Mod ?? target.Original?.Mod ?? row.ResultId;
+        row.ModId = target.Product?.ModId ?? target.Original?.ModId;
+        string key = RecipeEntry.Prefix + DateTime.UtcNow.Ticks.ToString("D19", CultureInfo.InvariantCulture) + ":" + Guid.NewGuid().ToString("N");
+        row.Disabled = false;
+        Commit(target.Path, file.Stage(key, row, true), true, key);
+        return custom[key];
     }
 
     internal RecipeEntry Add(RecipeEntry source, RecipeRow row)

@@ -18,7 +18,7 @@ internal sealed partial class RecipeEditor : IDisposable
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     private readonly RecipeBrowser browser = new();
     private RecipeEntry[] variants = Array.Empty<RecipeEntry>();
-    private bool creating, removed, confirmDelete;
+    private bool creating, blankCreating, removed, confirmDelete;
     private readonly Dictionary<string, string> numbers = new();
     private RecipeCatalog catalog;
     private RecipeEntry selected;
@@ -45,7 +45,7 @@ internal sealed partial class RecipeEditor : IDisposable
         draft = null;
         attributePage = false;
         attributeDraft = null;
-        creating = removed = dirty = confirmDelete = conflict = confirm = error = false;
+        creating = blankCreating = removed = dirty = confirmDelete = conflict = confirm = error = false;
         message = "";
         browser.Reset();
         query = "";
@@ -180,11 +180,21 @@ internal sealed partial class RecipeEditor : IDisposable
     private float? OptionalValue(string key, string label) =>
         !numbers.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw) ? null : ReadNumber(key, label);
 
+    private void OptionalSigned(float x, float y, float width, string key, float? value)
+    {
+        if (!numbers.TryGetValue(key, out var raw))
+            raw = !value.HasValue ? "" : value.Value > 0f ? "+" + value.Value.ToString("R", Invariant) : value.Value.ToString("R", Invariant);
+        numbers[key] = Field(x, y, width, raw);
+    }
+
+    private float? ReadSigned(string key, string label) =>
+        !numbers.TryGetValue(key, out var raw) ? null : CraftRules.ParseSignedPercent(raw, label);
+
     private void Choose(RecipeEntry entry, bool focus = true)
     {
         if (focus) GUI.FocusControl(null);
         selected = entry;
-        creating = confirmDelete = false;
+        creating = blankCreating = confirmDelete = false;
         variants = entry == null ? Array.Empty<RecipeEntry>() : RecipeBrowser.Variants(catalog, entry);
         draft = entry?.Target == null ? null : entry.Snapshot();
         // Keep the field binding stable while typing, even when clearing the final character.
@@ -248,6 +258,11 @@ internal sealed partial class RecipeEditor : IDisposable
             }
             DrawList();
             if (attributePage) DrawAttributes();
+            else if (blankCreating && draft != null)
+            {
+                DrawVariantBar();
+                DrawForm();
+            }
             else if (selected != null)
             {
                 DrawVariantBar();
@@ -258,9 +273,20 @@ internal sealed partial class RecipeEditor : IDisposable
             {
                 Label(349, 85, 700, MiaText.Get(removed ? "hint.select_restore" : "hint.select_recipe"), Ink);
                 Label(349, 132, 700, message, error ? Warning : Lilac);
+                if (!removed && Button(349, 178, 178, MiaText.Get("variant.new_blank"), Lilac) && CanLeave())
+                    StartBlankRecipe();
             }
         }
         finally { GUI.matrix = matrix; GUI.depth = depth; GUI.enabled = enabled; }
+    }
+
+    private void StartBlankRecipe()
+    {
+        Choose(null);
+        draft = RecipeCatalog.NewBlankDraft();
+        nameFirst = false;
+        creating = blankCreating = dirty = true;
+        message = MiaText.Get("variant.blank_hint");
     }
 
     private void DrawList()
@@ -324,6 +350,7 @@ internal sealed partial class RecipeEditor : IDisposable
 
     private void DrawVariantBar()
     {
+        if (blankCreating) { Label(335, 16, 480, MiaText.Get("variant.blank_creating"), Lilac); return; }
         if (creating) { Label(335, 16, 480, MiaText.Get("variant.creating", selected.InputLabel), Lilac); return; }
         int pos = Array.IndexOf(variants, selected);
         if (variants.Length > 1 && pos >= 0)
@@ -402,14 +429,19 @@ internal sealed partial class RecipeEditor : IDisposable
         Toggle(859, 137, 201, MiaText.Get("recipe.flag.keep_liquid"), ref draft.DontDrainResultLiquid);
         if (nameFirst)
         {
-            Label(335, 184, 79, MiaText.Get(creating || selected.Custom ? "recipe.field.product" : "recipe.field.result_id"), Blue);
-            if (creating || selected.Custom) Label(414, 184, 492, selected.Title, Ink);
+            Label(335, 184, 79, MiaText.Get((creating && !blankCreating) || selected?.Custom == true ? "recipe.field.product" : "recipe.field.result_id"), Blue);
+            if ((creating && !blankCreating) || selected?.Custom == true) Label(414, 184, 492, selected.Title, Ink);
             else DrawResultId(414, 184, 492);
         }
         else
         {
             Label(335, 184, 79, MiaText.Get("recipe.field.name"), Lilac);
-            draft.RecipeName = Field(414, 184, 492, draft.RecipeName);
+            draft.RecipeName = Field(414, 184, 244, draft.RecipeName);
+            if (!draft.IsLiquid)
+            {
+                Label(668, 184, 132, MiaText.Get("recipe.field.result_durability_delta"), Blue, caption);
+                OptionalSigned(802, 184, 104, "resdelta", draft.ResultDurabilityDeltaPercent);
+            }
         }
         if (Button(918, 184, 142, MiaText.Get("recipe.add_material"), Blue))
         {
@@ -428,7 +460,8 @@ internal sealed partial class RecipeEditor : IDisposable
         }
         if (Button(335, 635, 130, MiaText.Get(creating ? "recipe.action.cancel_add" : "recipe.action.revert")))
         {
-            Choose(catalog.Display.Contains(selected) ? selected : catalog.Display.FirstOrDefault(e => e.ResultId == selected.ResultId && e.Liquid == selected.Liquid));
+            if (blankCreating) Choose(null);
+            else Choose(catalog.Display.Contains(selected) ? selected : catalog.Display.FirstOrDefault(e => e.ResultId == selected.ResultId && e.Liquid == selected.Liquid));
             return;
         }
         if (!creating && Button(475, 635, 151, MiaText.Get("recipe.action.load_original")))
@@ -445,7 +478,7 @@ internal sealed partial class RecipeEditor : IDisposable
 
     private void DrawResultId(float x, float y, float width)
     {
-        if (creating || selected.Custom) Label(x, y, width, draft.ResultId, Ink);
+        if (!blankCreating && (creating || selected?.Custom == true)) Label(x, y, width, draft.ResultId, Ink);
         else draft.ResultId = Field(x, y, width, draft.ResultId);
     }
 
@@ -512,7 +545,7 @@ internal sealed partial class RecipeEditor : IDisposable
                 Label(48, y + 92, 106, MiaText.Get("material.durability_min"), Blue);
                 OptionalNumber(155, y + 92, 78, "req" + i, m.DurabilityRequiredPercent);
                 Label(247, y + 92, 80, MiaText.Get("material.durability_cost"), Blue);
-                OptionalNumber(325, y + 92, 78, "cost" + i, m.DurabilityCostPercent);
+                OptionalSigned(325, y + 92, 78, "cost" + i, m.DurabilityCostPercent.HasValue ? -Math.Abs(m.DurabilityCostPercent.Value) : (float?)null);
                 Label(410, y + 92, 135, MiaText.Get(explicitCost ? "material.durability_mode_cost" : "material.durability_mode_legacy"), Lilac, caption);
             }
             if (i > 0 && Button(551, y + 92, 68, MiaText.Get("material.move_up"))) { MoveMaterial(i, i - 1); break; }
@@ -545,6 +578,7 @@ internal sealed partial class RecipeEditor : IDisposable
             draft.Amount = ReadInt("count", MiaText.Get("validate.amount"));
             draft.Intelligence = ReadInt("int", MiaText.Get("validate.intelligence"));
             draft.ResultCondition = ReadNumber("condition", MiaText.Get("validate.result_condition"));
+            draft.ResultDurabilityDeltaPercent = draft.IsLiquid || nameFirst ? draft.ResultDurabilityDeltaPercent : ReadSigned("resdelta", MiaText.Get("validate.result_durability_delta"));
             for (int i = 0; i < draft.Ingredients.Count; i++)
             {
                 var m = draft.Ingredients[i];
@@ -552,13 +586,20 @@ internal sealed partial class RecipeEditor : IDisposable
                 m.QualityId = m.QualityId?.Trim();
                 m.MinimumCondition = ReadNumber("m" + i, MiaText.Get("validate.material_amount"));
                 m.DurabilityRequiredPercent = m.IsLiquid ? null : OptionalValue("req" + i, MiaText.Get("validate.durability_min"));
-                m.DurabilityCostPercent = m.IsLiquid ? null : OptionalValue("cost" + i, MiaText.Get("validate.durability_cost"));
+                if (m.IsLiquid) m.DurabilityCostPercent = null;
+                else
+                {
+                    var signedCost = ReadSigned("cost" + i, MiaText.Get("validate.durability_cost"));
+                    if (signedCost is > 0f) throw new InvalidDataException(MiaText.Get("msg.material_positive_delta"));
+                    m.DurabilityCostPercent = signedCost.HasValue ? Math.Abs(signedCost.Value) : (float?)null;
+                }
                 m.QualityAmount = m.QualityId == null ? null : ReadNumber("q" + i, MiaText.Get("validate.quality_amount"));
-                if (m.IgnoredId == null || m.IgnoredId == selected.ResultId)
+                if (m.IgnoredId == null || (selected != null && m.IgnoredId == selected.ResultId))
                     m.IgnoredId = draft.IsRepair ? null : draft.ResultId;
             }
-            bool added = creating;
-            if (added) selected = catalog.Add(selected, draft);
+            bool added = creating || blankCreating;
+            if (blankCreating) selected = catalog.AddBlank(draft);
+            else if (creating) selected = catalog.Add(selected, draft);
             else catalog.Save(selected, draft);
             Filter();
             Choose(selected);
