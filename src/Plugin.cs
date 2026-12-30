@@ -12,7 +12,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.4.1")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.5.0")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("CasualtiesMP", BepInDependency.DependencyFlags.SoftDependency)]
@@ -37,6 +37,8 @@ public sealed class Plugin : BaseUnityPlugin
     private TogetherSync sync;
     private bool remote;
     private RecipeCatalog localCatalog;
+    private static System.Reflection.FieldInfo claimCondition;
+    private static bool togetherValidation;
 
     private void Awake()
     {
@@ -47,14 +49,15 @@ public sealed class Plugin : BaseUnityPlugin
         sync = new TogetherSync(Logger.LogInfo, RefreshCrafting);
         sync.Register();
         editor.ReloadRequested = ManualReload;
+        editor.Attributes = items;
         editor.Saved = path =>
         {
             live?.Accept(path);
             sync.Modified(Time.realtimeSinceStartup);
-            Logger.LogInfo("配方已保存并应用：" + path);
+            Logger.LogInfo("配置已保存并应用：" + path);
             RefreshCrafting();
         };
-        editor.Failed = ex => Logger.LogError("配方保存失败：" + ex);
+        editor.Failed = ex => Logger.LogError("配置保存失败：" + ex);
         harmony.PatchAll(typeof(Plugin));
         // HarmonyX can run other prefixes even when the original method is skipped.
         // Together submits from its own prefix, so guard its actual click handler as well.
@@ -67,6 +70,21 @@ public sealed class Plugin : BaseUnityPlugin
             var handle = AccessTools.Method(commit, "HandleServer");
             if (handle?.GetParameters().Any(p => p.Name == "recipeIndex" && p.ParameterType == typeof(ushort)) == true)
                 harmony.Patch(handle, prefix: new HarmonyMethod(typeof(Plugin), nameof(GuardServerRecipe)));
+            var validator = AccessTools.TypeByName("Together.PlayerCamera_TryCraft_MultiplayerPatch");
+            var check = validator == null ? null : AccessTools.Method(validator, "CheckIfTheseItemsAreEnoughForTheRecipe", new[] { typeof(Recipe), typeof(List<Item>) });
+            var fill = AccessTools.Method(commit, "FillCondition");
+            if (check != null && check.ReturnType == typeof(List<Item>))
+            {
+                harmony.Patch(check, postfix: new HarmonyMethod(typeof(Plugin), nameof(ValidateHostMatch)) { priority = Priority.Last });
+                togetherValidation = true;
+            }
+            else Logger.LogError("无法安装 Together 房主材料校验，已禁用自定义耐久制作。请核对联机版本。");
+            if (fill?.GetParameters().Length == 3)
+            {
+                claimCondition = AccessTools.Field(fill.GetParameters()[2].ParameterType, "condition");
+                if (claimCondition?.FieldType == typeof(float))
+                    harmony.Patch(fill, postfix: new HarmonyMethod(typeof(Plugin), nameof(ReserveCost)));
+            }
         }
         var option = ModSettings.DebugOption(value => { debug = value; if (!debug) editor.Close(); });
         if (!ModOptionsRegistry.Register(option)) Logger.LogError("CCL 设置页注册失败。");
@@ -126,11 +144,15 @@ public sealed class Plugin : BaseUnityPlugin
         if (moreRecipes || added.Length != 0)
         {
             recipes.Load(Recipes.recipes?.ToArray() ?? Array.Empty<Recipe>(), Logger.LogWarning);
-            editor.Refreshed("", "已检查新增物品与配方。", false);
+            live.Track(items.Paths.Concat(recipes.Paths));
         }
         recipeCount = Recipes.recipes?.Count ?? 0;
-        if (added.Length != 0 || moreRecipes) live.Track(items.Paths.Concat(recipes.Paths));
-        if (added.Length != 0 || moreRecipes) sync.Modified(Time.realtimeSinceStartup);
+        bool reordered = recipes.FollowGameOrder();
+        if (added.Length != 0 || moreRecipes || reordered)
+        {
+            editor.Refreshed("", reordered ? "已更新配方顺序。" : "已检查新增物品与配方。", false);
+            sync.Modified(Time.realtimeSinceStartup);
+        }
         if (known.Count != Item.GlobalItems.Count)
             foreach (var key in known.Keys.Where(id => !Item.GlobalItems.ContainsKey(id)).ToArray()) known.Remove(key);
     }
@@ -190,7 +212,7 @@ public sealed class Plugin : BaseUnityPlugin
                 {
                     nextItemCheck = Time.realtimeSinceStartup + 1f;
                     var added = Item.GlobalItems.Where(p => !known.TryGetValue(p.Key, out var info) || !ReferenceEquals(info, p.Value)).ToArray();
-                    if (added.Length > 0 || recipeCount != Recipes.recipes.Count)
+                    if (added.Length > 0 || recipeCount != Recipes.recipes.Count || recipes.FollowGameOrder())
                     {
                         items.Load(null, added, Logger.LogWarning, true, true);
                         foreach (var pair in added) known[pair.Key] = pair.Value;
@@ -260,9 +282,42 @@ public sealed class Plugin : BaseUnityPlugin
     private static bool IsDeleted(Recipe recipe) => instance && instance.recipes?.IsDisabled(recipe) == true;
 
     private static bool GuardTogetherClick(PlayerCamera __0) => (!instance || instance.sync == null || !instance.sync.BlockCraft) &&
-        __0 && UsableIndex(__0.selectedRecipe);
+        __0 && UsableIndex(__0.selectedRecipe) && CanValidate(__0.selectedRecipe);
 
-    private static bool GuardServerRecipe(ushort recipeIndex) => UsableIndex(recipeIndex);
+    private static bool CanValidate(int index) => togetherValidation || !CUCoreLib.Networking.MultiplayerApi.IsRunning ||
+        !Recipes.recipes[index].items.Exists(i => CraftRules.For(i) != null);
+
+    private static bool GuardServerRecipe(ushort recipeIndex) => UsableIndex(recipeIndex) && CanValidate(recipeIndex);
+
+    private static void ValidateHostMatch(Recipe __0, ref List<Item> __result)
+    {
+        if (__result != null && (IsDeleted(__0) || !CraftRules.CanSpend(__0, __result))) __result = null;
+    }
+
+    private static void ReserveCost(RecipeItem __0, object __2)
+    {
+        var rule = CraftRules.For(__0);
+        if (rule != null && !__0.destroyItem) claimCondition.SetValue(__2, rule.Cost);
+    }
+
+    [HarmonyPatch(typeof(RecipeItem), nameof(RecipeItem.GetMatchingItem)), HarmonyPostfix, HarmonyPriority(Priority.Last)]
+    private static void MatchBudget(RecipeItem __instance, List<Item> __0, List<Item> __1, ref Item __result) =>
+        CraftRules.Match(__instance, __0, __1, ref __result);
+
+    [HarmonyPatch(typeof(Recipe), nameof(Recipe.GetItemsForRecipe)), HarmonyPostfix, HarmonyPriority(Priority.Last)]
+    private static void ValidateMatch(Recipe __instance, ref List<Item> __result) => ValidateHostMatch(__instance, ref __result);
+
+    [HarmonyPatch(typeof(RecipeItem), nameof(RecipeItem.UseItem)), HarmonyPrefix, HarmonyPriority(Priority.First)]
+    private static bool Spend(RecipeItem __instance, Item __0) => CraftRules.UseOriginal(__instance, __0);
+
+    [HarmonyPatch(typeof(Recipe), "get_fullName"), HarmonyPostfix]
+    private static void RecipeTitle(Recipe __instance, ref string __result) => __result = CraftRules.DisplayName(__instance, __result);
+
+    [HarmonyPatch(typeof(Recipe), "get_simpleName"), HarmonyPostfix]
+    private static void RecipeSearch(Recipe __instance, ref string __result) => __result = CraftRules.DisplayName(__instance, __result);
+
+    [HarmonyPatch(typeof(PlayerCamera), nameof(PlayerCamera.IngredientTextForRecipe)), HarmonyPostfix]
+    private static void ShowCosts(Recipe __0, ref string __result) => __result += CraftRules.Describe(__0);
 
     [HarmonyPatch(typeof(Recipe), "get_visible"), HarmonyPostfix, HarmonyPriority(Priority.Last)]
     private static void ExcludeDeleted(Recipe __instance, ref bool __result)
@@ -294,6 +349,8 @@ public sealed class Plugin : BaseUnityPlugin
     private void OnDestroy()
     {
         harmony.UnpatchSelf();
+        togetherValidation = false;
+        claimCondition = null;
         sync?.Restore();
         editor.Dispose();
         instance = null;

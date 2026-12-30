@@ -39,7 +39,7 @@ internal sealed class RecipeBrowser
         (selected.Disabled ? catalog.Removed : catalog.Display)
             .Where(e => e.ResultId == selected.ResultId && e.Liquid == selected.Liquid).ToArray();
 
-    internal void Build(RecipeCatalog catalog, string term, bool removed)
+    internal void Build(RecipeCatalog catalog, string term, bool removed, bool attributes = false)
     {
         Rows.Clear();
         ItemCount = 0;
@@ -49,6 +49,7 @@ internal sealed class RecipeBrowser
         query = term;
         bool Matches(string s) => s?.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0;
         var entries = removed ? catalog.Removed : catalog.Display;
+        if (attributes) entries = entries.Where(e => !e.Liquid);
         foreach (var group in entries.GroupBy(catalog.Owner).OrderBy(g => g.Key == "原版" ? 0 : 1).ThenBy(g => g.Key))
         {
             bool whole = term.Length == 0 || Matches(group.Key);

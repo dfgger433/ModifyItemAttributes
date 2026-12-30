@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace ModifyItemAttributes;
 
-internal sealed class RecipeEditor : IDisposable
+internal sealed partial class RecipeEditor : IDisposable
 {
     private static readonly Color Ground = new Color32(26, 36, 47, 255);
     private static readonly Color Tray = new Color32(42, 57, 71, 255);
@@ -42,6 +42,8 @@ internal sealed class RecipeEditor : IDisposable
         catalog = value;
         selected = null;
         draft = null;
+        attributePage = false;
+        attributeDraft = null;
         creating = removed = dirty = confirmDelete = conflict = confirm = error = false;
         message = "";
         browser.Reset();
@@ -61,7 +63,7 @@ internal sealed class RecipeEditor : IDisposable
             if (real != null) Choose(real, false);
             else selected = null;
         }
-        if (selected != null && (path == null || selected.Path == path))
+        if (selected != null && (path == null || (attributePage ? Attributes.PathFor(selected.ResultId) : selected.Path) == path))
         {
             if (dirty)
             {
@@ -85,7 +87,7 @@ internal sealed class RecipeEditor : IDisposable
 
     private void Filter()
     {
-        browser.Build(catalog, query, removed);
+        browser.Build(catalog, query, removed, attributePage);
         if (selected != null) variants = RecipeBrowser.Variants(catalog, selected);
     }
 
@@ -154,6 +156,15 @@ internal sealed class RecipeEditor : IDisposable
         return value;
     }
 
+    private void OptionalNumber(float x, float y, float width, string key, float? value)
+    {
+        if (!numbers.TryGetValue(key, out var raw)) raw = value?.ToString("R", Invariant) ?? "";
+        numbers[key] = Field(x, y, width, raw);
+    }
+
+    private float? OptionalValue(string key, string label) =>
+        !numbers.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw) ? null : ReadNumber(key, label);
+
     private void Choose(RecipeEntry entry, bool focus = true)
     {
         if (focus) GUI.FocusControl(null);
@@ -161,6 +172,7 @@ internal sealed class RecipeEditor : IDisposable
         creating = confirmDelete = false;
         variants = entry == null ? Array.Empty<RecipeEntry>() : RecipeBrowser.Variants(catalog, entry);
         draft = entry?.Target == null ? null : entry.Snapshot();
+        attributeDraft = attributePage && entry != null ? Attributes.Draft(entry.ResultId) : null;
         numbers.Clear();
         materialScroll = Vector2.zero;
         dirty = confirm = error = conflict = false;
@@ -179,6 +191,7 @@ internal sealed class RecipeEditor : IDisposable
     {
         Styles();
         var matrix = GUI.matrix;
+        bool enabled = GUI.enabled;
         int depth = GUI.depth;
         GUI.depth = -9000;
         try
@@ -188,7 +201,7 @@ internal sealed class RecipeEditor : IDisposable
                 var r = Launcher;
                 Fill(r, Ground);
                 Fill(new Rect(r.x, r.y, 4, r.height), Lilac);
-                if (Button(r.x + 5, r.y + 2, r.width - 6, "配置配方", Blue))
+                if (Button(r.x + 5, r.y + 2, r.width - 6, "物品与配方", Blue))
                 {
                     IsOpen = true;
                     confirmDelete = false;
@@ -206,7 +219,9 @@ internal sealed class RecipeEditor : IDisposable
             GUI.matrix = Matrix4x4.TRS(offset, Quaternion.identity, new Vector3(scale, scale, 1));
             Fill(new Rect(0, 0, 1080, 686), Ground);
             Fill(new Rect(0, 0, 1080, 4), Blue);
-            Label(18, 16, 320, "配方工作台", Ink, title);
+            if (Button(12, 14, 146, "配方编辑", attributePage ? Color.white : Blue)) SwitchPage(false);
+            if (Button(166, 14, 147, "属性设置", attributePage ? Blue : Color.white)) SwitchPage(true);
+            Fill(new Rect(attributePage ? 167 : 13, 47, 144, 3), Lilac);
             if (Button(832, 14, 126, "热重载", Blue)) ReloadRequested?.Invoke();
             if (Button(969, 14, 94, "关闭  Esc")) { Close(); return; }
             if (catalog == null)
@@ -215,7 +230,8 @@ internal sealed class RecipeEditor : IDisposable
                 return;
             }
             DrawList();
-            if (selected != null)
+            if (attributePage) DrawAttributes();
+            else if (selected != null)
             {
                 DrawVariantBar();
                 if (draft == null) DrawPlaceholder();
@@ -227,14 +243,14 @@ internal sealed class RecipeEditor : IDisposable
                 Label(349, 132, 700, message, error ? Warning : Lilac);
             }
         }
-        finally { GUI.matrix = matrix; GUI.depth = depth; }
+        finally { GUI.matrix = matrix; GUI.depth = depth; GUI.enabled = enabled; }
     }
 
     private void DrawList()
     {
         Fill(new Rect(12, 59, 301, 613), Tray);
         Label(20, 62, 168, $"{(removed ? "已删除" : "物品")}   ·   {browser.ItemCount} 件", Blue, caption);
-        if (Button(196, 60, 107, removed ? "返回物品" : "已删除") && CanLeave())
+        if (!attributePage && Button(196, 60, 107, removed ? "返回物品" : "已删除") && CanLeave())
         {
             removed = !removed;
             Choose(null);
@@ -273,7 +289,7 @@ internal sealed class RecipeEditor : IDisposable
             Label(18, y, 241, row.Label, Ink);
             var entry = row.Choices[0];
             string count = row.Count == 0 ? "暂无配方" : $"{row.Count} 种{(entry.Liquid ? "液体" : "")}配方";
-            Label(18, y + 24, 241, count + "   ·   " + entry.ResultId, Blue, caption);
+            Label(18, y + 24, 241, attributePage ? entry.ResultId : count + "   ·   " + entry.ResultId, Blue, caption);
             if (GUI.Button(rect, GUIContent.none, GUIStyle.none) && (!current || (query.Length != 0 && selected != entry)) && CanLeave()) Choose(entry);
         }
         GUI.EndScrollView();
@@ -364,16 +380,17 @@ internal sealed class RecipeEditor : IDisposable
         Toggle(566, 137, 110, "维修", ref draft.IsRepair);
         Toggle(685, 137, 164, "特殊已知", ref draft.SpecialKnown);
         Toggle(859, 137, 201, "保留产物内液体", ref draft.DontDrainResultLiquid);
-        Label(335, 188, 525, $"材料清单   →   {draft.ResultId}     ·     同种材料可重复添加", Lilac);
+        Label(335, 184, 79, "配方名", Lilac);
+        draft.RecipeName = Field(414, 184, 492, draft.RecipeName);
         if (Button(918, 184, 142, "+  添加材料", Blue))
         {
             draft.Ingredients.Add(new MaterialRow { ItemId = "", MinimumCondition = 1, DestroyItem = true });
-            materialScroll.y = draft.Ingredients.Count * 100;
+            materialScroll.y = draft.Ingredients.Count * 143;
             Edited();
         }
         DrawMaterials();
         GUI.enabled = enabled;
-        Label(335, 574, 718, "物品用量按状态比例填写；液体按 mL 填写。特性模式另填所需特性值。", Blue, caption);
+        Label(335, 574, 718, "耐久两栏留空沿用旧规则。消耗填 20 扣满耐久的 20%，不足则拒绝；填 0 仅检查。", Blue, caption);
         Label(335, 601, 720, message.Length > 0 ? message : dirty ? "尚未保存" : "", error ? Warning : Lilac);
         if (removed)
         {
@@ -405,12 +422,12 @@ internal sealed class RecipeEditor : IDisposable
     private void DrawMaterials()
     {
         var list = draft.Ingredients;
-        materialScroll = GUI.BeginScrollView(new Rect(335, 226, 728, 345), materialScroll, new Rect(0, 0, 705, list.Count * 100));
+        materialScroll = GUI.BeginScrollView(new Rect(335, 226, 728, 345), materialScroll, new Rect(0, 0, 705, list.Count * 143));
         for (int i = 0; i < list.Count; i++)
         {
             var m = list[i];
-            float y = i * 100;
-            Fill(new Rect(0, y, 704, 94), Tray);
+            float y = i * 143;
+            Fill(new Rect(0, y, 704, 137), Tray);
             Label(8, y + 8, 44, (i + 1).ToString("00"), Lilac);
             if (Button(48, y + 8, 94, m.QualityId == null ? "物品 ID" : "特性 ID"))
             {
@@ -418,17 +435,20 @@ internal sealed class RecipeEditor : IDisposable
                 m.QualityId = toQuality ? "" : null;
                 m.ItemId = toQuality ? null : "";
                 m.QualityAmount = toQuality ? 1 : null;
+                numbers.Remove("q" + i);
                 Edited();
             }
             if (m.QualityId == null) m.ItemId = Field(149, y + 8, 248, m.ItemId);
             else m.QualityId = Field(149, y + 8, 248, m.QualityId);
+            bool wasLiquid = m.IsLiquid;
             Toggle(404, y + 8, 100, "液体", ref m.IsLiquid);
-            Label(511, y + 8, 46, m.IsLiquid ? "mL" : "用量", Ink, caption);
-            Number(556, y + 8, 72, "m" + i, m.MinimumCondition);
+            if (wasLiquid != m.IsLiquid) { m.MinimumCondition = 0; numbers.Remove("m" + i); }
+            Label(509, y + 8, 60, m.IsLiquid ? "mL" : "旧用量", Ink, caption);
+            Number(564, y + 8, 64, "m" + i, m.MinimumCondition);
             if (Button(636, y + 8, 60, "移除", Warning))
             {
                 list.RemoveAt(i);
-                foreach (var prefix in new[] { "m", "q" })
+                foreach (var prefix in new[] { "m", "q", "req", "cost" })
                 {
                     for (int j = i; j < list.Count; j++)
                         if (numbers.TryGetValue(prefix + (j + 1), out var n)) numbers[prefix + j] = n;
@@ -439,7 +459,9 @@ internal sealed class RecipeEditor : IDisposable
                 GUI.FocusControl(null);
                 break;
             }
-            Toggle(48, y + 50, 117, "销毁", ref m.DestroyItem);
+            bool explicitCost = !m.IsLiquid && (numbers.TryGetValue("cost" + i, out var rawCost) ? !string.IsNullOrWhiteSpace(rawCost) : m.DurabilityCostPercent.HasValue);
+            if (explicitCost) Label(48, y + 50, 117, "按耐久消耗", Lilac);
+            else Toggle(48, y + 50, 117, "销毁", ref m.DestroyItem);
             Toggle(172, y + 50, 145, "排除满状态", ref m.NoMaxCondition);
             if (m.QualityId != null)
             {
@@ -448,8 +470,33 @@ internal sealed class RecipeEditor : IDisposable
             }
             else if (m.ItemId != null && Item.GlobalItems.TryGetValue(m.ItemId, out var info))
                 Label(334, y + 50, 355, info.fullName, Blue);
+            if (m.IsLiquid) Label(48, y + 92, 460, "液体按毫升或特性值消耗，不使用耐久。", Blue, caption);
+            else
+            {
+                Label(48, y + 92, 106, "最低耐久 %", Blue);
+                OptionalNumber(155, y + 92, 78, "req" + i, m.DurabilityRequiredPercent);
+                Label(247, y + 92, 80, "消耗 %", Blue);
+                OptionalNumber(325, y + 92, 78, "cost" + i, m.DurabilityCostPercent);
+                Label(410, y + 92, 135, explicitCost ? "按满耐久扣除" : "两栏空用旧规则", Lilac, caption);
+            }
+            if (i > 0 && Button(551, y + 92, 68, "上移")) { MoveMaterial(i, i - 1); break; }
+            if (i + 1 < list.Count && Button(626, y + 92, 70, "下移")) { MoveMaterial(i, i + 1); break; }
         }
         GUI.EndScrollView();
+    }
+
+    private void MoveMaterial(int a, int b)
+    {
+        (draft.Ingredients[a], draft.Ingredients[b]) = (draft.Ingredients[b], draft.Ingredients[a]);
+        foreach (var prefix in new[] { "m", "q", "req", "cost" })
+        {
+            bool hasA = numbers.TryGetValue(prefix + a, out var va);
+            bool hasB = numbers.TryGetValue(prefix + b, out var vb);
+            if (hasB) numbers[prefix + a] = vb; else numbers.Remove(prefix + a);
+            if (hasA) numbers[prefix + b] = va; else numbers.Remove(prefix + b);
+        }
+        GUI.FocusControl(null);
+        Edited();
     }
 
     private void Save()
@@ -458,6 +505,7 @@ internal sealed class RecipeEditor : IDisposable
         {
             Check.Require(!conflict, "请先撤销编辑，核对重载后的配方。");
             draft.ResultId = draft.ResultId.Trim();
+            draft.RecipeName = string.IsNullOrWhiteSpace(draft.RecipeName) ? null : draft.RecipeName.Trim();
             draft.Amount = ReadInt("count", "数量");
             draft.Intelligence = ReadInt("int", "智力");
             draft.ResultCondition = ReadNumber("condition", "产物状态或体积");
@@ -467,6 +515,8 @@ internal sealed class RecipeEditor : IDisposable
                 m.ItemId = m.ItemId?.Trim();
                 m.QualityId = m.QualityId?.Trim();
                 m.MinimumCondition = ReadNumber("m" + i, "材料用量");
+                m.DurabilityRequiredPercent = m.IsLiquid ? null : OptionalValue("req" + i, "最低耐久 %");
+                m.DurabilityCostPercent = m.IsLiquid ? null : OptionalValue("cost" + i, "消耗 %");
                 m.QualityAmount = m.QualityId == null ? null : ReadNumber("q" + i, "特性值");
                 if (m.IgnoredId == null || m.IgnoredId == selected.ResultId)
                     m.IgnoredId = draft.IsRepair ? null : draft.ResultId;

@@ -11,7 +11,7 @@ namespace ModifyItemAttributes;
 // The only network input is a host snapshot. It never contains paths or writes the client's files.
 internal sealed class RoomState
 {
-    public const int Protocol = 2;
+    public const int Protocol = 3;
     public int Version = Protocol;
     public string Room;
     public long Revision;
@@ -21,6 +21,7 @@ internal sealed class RoomState
 
     internal static RoomState Capture(ItemCatalog items, RecipeCatalog recipes, string room, long revision)
     {
+        recipes.FollowGameOrder();
         Check.Require(recipes.Entries.Count == global::Recipes.recipes.Count && recipes.Entries.Select((e, i) =>
             e.Target.index == i && ReferenceEquals(e.Target, global::Recipes.recipes[i])).All(b => b), "配方表正在变更");
         return new RoomState

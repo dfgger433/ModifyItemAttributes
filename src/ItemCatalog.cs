@@ -19,6 +19,8 @@ internal static class Origin
 
 internal sealed class ItemRow
 {
+    internal ItemRow Copy() => (ItemRow)MemberwiseClone();
+
     public string Id, Name, Mod, ModId, Category;
     public float? Weight, DecayMinutes, RotSpeed, LiquidCapacity;
     public bool? ScaleWeightWithCondition, Wearable, WearableCanBeHeld;
@@ -115,6 +117,21 @@ internal sealed class ItemCatalog
     private readonly ConditionalWeakTable<ItemInfo, ItemRow> originals = new();
 
     private readonly Dictionary<string, Action> reload = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, JsonCatalog<ItemRow>> files = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ItemRow> defaults = new(StringComparer.Ordinal);
+    internal ItemRow Original(string id) => defaults.TryGetValue(id, out var original) ? original : null;
+    internal string PathFor(string id) => files.TryGetValue(id, out var file) ? file.PathName : null;
+    internal ItemRow Draft(string id) => files.TryGetValue(id, out var file) ? file.GetOrAdd(id, null) : null;
+    internal string Save(ItemRow row)
+    {
+        Check.Require(row != null && files.ContainsKey(row.Id) && defaults.ContainsKey(row.Id), "此物品的属性未加载。");
+        var file = files[row.Id];
+        row.Validate(defaults[row.Id]);
+        Check.Require(!row.LiquidCapacity.HasValue || row.LiquidCapacity > 0, "液体容量必须大于 0。");
+        file.SaveRow(row.Id, row);
+        Refresh(file.PathName);
+        return file.PathName;
+    }
     internal IEnumerable<string> Paths => reload.Keys;
     internal void Refresh(string path)
     {
@@ -123,7 +140,7 @@ internal sealed class ItemCatalog
 
     internal void Load(ConfigTree tree, IEnumerable<KeyValuePair<string, ItemInfo>> gameItems, Action<string> warn, bool append = false, bool remote = false)
     {
-        if (!append) { bags.Clear(); definitions.Clear(); reload.Clear(); }
+        if (!append) { bags.Clear(); definitions.Clear(); reload.Clear(); files.Clear(); defaults.Clear(); }
         foreach (var pair in gameItems.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             var id = pair.Key;
@@ -137,12 +154,14 @@ internal sealed class ItemCatalog
                 else definitions.Remove(id);
                 var original = originals.GetValue(info, i => ItemRow.Capture(id, i, guid, Origin.Name(guid, id), bag));
                 if (remote) continue;
+                defaults[id] = original;
                 var path = tree.ItemPath(original);
                 void Read(bool hot)
                 {
                     var file = new JsonCatalog<ItemRow>(path, id);
                     var row = file.GetOrAdd(id, original);
                     file.SaveIfChanged();
+                    files[id] = file;
                     if (!hot && ReferenceEquals(row, original)) return;
                     row.Apply(info, original);
                     if (bag == null) return;

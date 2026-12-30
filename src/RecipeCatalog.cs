@@ -16,14 +16,18 @@ internal sealed class MaterialRow
     public float? QualityAmount;
     public float MinimumCondition;
     public bool IsLiquid, DestroyItem, NoMaxCondition;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public float? DurabilityRequiredPercent;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public float? DurabilityCostPercent;
 
     internal static MaterialRow Capture(RecipeItem item) => new()
     {
         ItemId = item.specific ? item.specificId : null,
         QualityId = item.specific ? null : item.quality?.id,
         QualityAmount = item.specific ? null : item.quality?.amount,
-        MinimumCondition = item.minimumCondition, IsLiquid = item.isLiquid,
-        DestroyItem = item.destroyItem, NoMaxCondition = item.noMaxCondition,
+        MinimumCondition = CraftRules.For(item)?.LegacyMinimum ?? item.minimumCondition, IsLiquid = item.isLiquid,
+        DestroyItem = CraftRules.For(item)?.LegacyDestroy ?? item.destroyItem, NoMaxCondition = item.noMaxCondition,
+        DurabilityRequiredPercent = CraftRules.For(item)?.RequiredPercent,
+        DurabilityCostPercent = CraftRules.For(item)?.CostPercent,
         IgnoredId = string.IsNullOrEmpty(item.ignoredId) ? null : item.ignoredId
     };
 
@@ -40,18 +44,19 @@ internal sealed class MaterialRow
             Check.Require(QualityAmount > 0, label + "特性用量必须大于 0。");
             Check.Range(QualityAmount, label + "特性用量");
         }
-        return new RecipeItem(MinimumCondition)
+        return CraftRules.Configure(new RecipeItem(MinimumCondition)
         {
             specific = specific, specificId = specific ? ItemId : null, isLiquid = IsLiquid,
             quality = specific ? null : new CraftingQuality(QualityId, QualityAmount.Value),
             destroyItem = DestroyItem, noMaxCondition = NoMaxCondition, ignoredId = IgnoredId ?? ""
-        };
+        }, this, label);
     }
 }
 
 internal sealed class RecipeRow
 {
     public string Mod, ModId, ResultId, Category;
+    public string RecipeName;
     public bool IsLiquid, DontDrainResultLiquid, IsRepair, SpecialKnown;
     public bool Disabled;
     public int Amount, Intelligence;
@@ -61,6 +66,7 @@ internal sealed class RecipeRow
     internal static RecipeRow Capture(Recipe recipe, string guid, string owner) => new()
     {
         ModId = guid, Mod = owner, ResultId = recipe.result.id, Amount = recipe.result.amount,
+        RecipeName = CraftRules.Name(recipe),
         ResultCondition = recipe.result.resultCondition, IsLiquid = recipe.result.isLiquid,
         DontDrainResultLiquid = recipe.result.dontDrainResultLiquid, Category = recipe.category.ToString(),
         IsRepair = recipe.isRepair, SpecialKnown = recipe.specialKnown, Intelligence = recipe.INT,
@@ -88,6 +94,9 @@ internal sealed class RecipeRow
     internal Action Prepare(Recipe target, Func<string, bool, bool> exists, Func<string, bool> qualityExists)
     {
         Check.Require(!string.IsNullOrWhiteSpace(ResultId) && exists(ResultId, IsLiquid), "找不到产物：" + ResultId);
+        Check.Require(RecipeName == null || (RecipeName.Length <= 80 && RecipeName.IndexOfAny(new[] { '<', '>', '\r', '\n', '\0' }) < 0),
+            "配方名最多 80 字，不能含换行或尖括号。");
+        var name = RecipeName;
         Check.Require(Amount >= 1 && Amount <= 9999, "产量范围为 1–9999。");
         Check.Require(Intelligence >= 0 && Intelligence <= 999, "智力范围为 0–999。");
         Check.Range(ResultCondition, "产物状态或毫升数", 0, IsLiquid ? 10000000 : 1);
@@ -111,6 +120,7 @@ internal sealed class RecipeRow
             target.INT = Intelligence;
             target.isRepair = IsRepair;
             target.specialKnown = SpecialKnown;
+            CraftRules.Rename(target, name);
         };
     }
 }
@@ -165,7 +175,7 @@ internal sealed class RecipeEntry
         string Label(string id) => id != null && Item.GlobalItems.TryGetValue(id, out var info) ? info?.fullName ?? id : id;
         var id = Target.result.id;
         Title = (Target.result.isLiquid ? id : Label(id)) + "  ×" + Target.result.amount;
-        Search = string.Join(" ", Title, id, Original.Mod, Original.ModId, Target.category.ToString(),
+        Search = string.Join(" ", Title, id, CraftRules.Name(Target), Original.Mod, Original.ModId, Target.category.ToString(),
             string.Join(" ", Target.items.Select(i => i.specific ? i.specificId + " " + Label(i.specificId) : i.quality?.id)));
     }
 }
@@ -201,6 +211,23 @@ internal sealed class RecipeCatalog
     internal IEnumerable<string> Paths => groups.Keys;
     internal RecipeCatalog(ConfigTree tree) => this.tree = tree;
 
+    internal bool FollowGameOrder()
+    {
+        var current = Recipes.recipes;
+        if (current == null || current.Count != Entries.Count) return false;
+        int i = 0;
+        while (i < current.Count && ReferenceEquals(current[i], Entries[i].Target) && current[i].index == i) i++;
+        if (i == current.Count) return false;
+        var byObject = Entries.ToDictionary(e => e.Target);
+        if (current.Distinct().Count() != current.Count || current.Any(r => r == null || !byObject.ContainsKey(r))) return false;
+        for (i = 0; i < current.Count; i++)
+        {
+            Entries[i] = byObject[current[i]];
+            current[i].index = i;
+        }
+        return true;
+    }
+
     internal void BindRemote(IEnumerable<Recipe> recipes)
     {
         foreach (var info in Item.GlobalItems.Values)
@@ -223,7 +250,8 @@ internal sealed class RecipeCatalog
         var operations = new List<Action>();
         var next = new List<RecipeEntry>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        int originalIndex = 0;
+        var byIdentity = native.GroupBy(e => e.Identity, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => new Queue<RecipeEntry>(g), StringComparer.Ordinal);
         for (int i = 0; i < values.Length; i++)
         {
             var value = values[i];
@@ -243,9 +271,10 @@ internal sealed class RecipeCatalog
             }
             else
             {
-                entry = native[originalIndex++];
-                Check.Require(id == entry.Identity && Recipes.recipes.Contains(entry.Target),
-                    "配方顺序或原始定义不一致：#" + i + " " + entry.Original.ResultId);
+                Check.Require(byIdentity.TryGetValue(id, out var candidates) && candidates.Count > 0,
+                    "缺少房主的基础配方或定义不一致：#" + i);
+                entry = candidates.Dequeue();
+                Check.Require(Recipes.recipes.Contains(entry.Target), "配方表正在变更");
             }
             next.Add(entry);
             operations.Add(value.Prepare(entry.Target, Exists, qualities.Contains));
