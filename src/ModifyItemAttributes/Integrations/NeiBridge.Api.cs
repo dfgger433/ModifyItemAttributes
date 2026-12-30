@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 
 namespace ModifyItemAttributes;
@@ -14,75 +15,85 @@ internal static partial class NeiBridge
     internal static bool UsingOfficialApi { get; private set; }
 
     private static Func<IEnumerable<Recipe>> getRecipes;
-    private static MethodInfo apiReplaceSource;
+    private static MethodInfo apiSetRecipeOverlay;
     private static MethodInfo apiClearSource;
     private static MethodInfo apiRefresh;
-    private static ConstructorInfo categoryCtor;
-    private static ConstructorInfo recipeCtor;
-    private static ConstructorInfo ingredientCtor;
-    private static ConstructorInfo outputCtor;
-    private static Type categoryType;
-    private static Type recipeApiType;
+    private static ConstructorInfo slotOverlayCtor;
+    private static Type inputOverlayDictType;
+    private static readonly List<WeakReference<Recipe>> OverlaidRecipes = new();
+    private static bool hasSyncedLanguage;
+    private static bool lastSyncedChinese;
 
-    private static bool TryBindOfficialApi(Action<string> warn)
+    private sealed class RecipeReference : IEqualityComparer<Recipe>
     {
-        var api = AccessTools.TypeByName("NotEnoughItems.RecipeApi");
-        if (api == null) return false;
+        internal static readonly RecipeReference Instance = new();
+        public bool Equals(Recipe x, Recipe y) => ReferenceEquals(x, y);
+        public int GetHashCode(Recipe obj) => RuntimeHelpers.GetHashCode(obj);
+    }
 
-        var catType = AccessTools.TypeByName("NotEnoughItems.RecipeCategory");
-        var recType = AccessTools.TypeByName("NotEnoughItems.Recipe");
-        var ingType = AccessTools.TypeByName("NotEnoughItems.RecipeIngredient");
-        var outType = AccessTools.TypeByName("NotEnoughItems.RecipeOutput");
-        if (catType == null || recType == null || ingType == null || outType == null)
+    private static bool TryBindOfficialApi(Harmony harmony, Func<Recipe, bool> deletedCheck, Action<string> warn) =>
+        TryBindOfficialApi(
+            AccessTools.TypeByName("NotEnoughItems.RecipeApi"),
+            AccessTools.TypeByName("NotEnoughItems.RecipeSlotOverlay"),
+            harmony, deletedCheck, warn);
+
+    internal static bool TryBindOfficialApi(Type api, Type overlayType, Harmony harmony,
+        Func<Recipe, bool> deletedCheck, Action<string> warn)
+    {
+        // Older NEI (< 0.14.0) lacks RecipeSlotOverlay / SetRecipeOverlay; silently fall back to legacy compat.
+        if (api == null || overlayType == null) return false;
+
+        var oCtor = overlayType.GetConstructor(new[]
         {
-            warn("已检测到 NotEnoughItems.RecipeApi，但缺少必需的公开配方类型，已回退到旧版兼容。");
-            return false;
-        }
-
-        var catEnumType = typeof(IEnumerable<>).MakeGenericType(catType);
-        var recEnumType = typeof(IEnumerable<>).MakeGenericType(recType);
-        var ingEnumType = typeof(IEnumerable<>).MakeGenericType(ingType);
-        var outEnumType = typeof(IEnumerable<>).MakeGenericType(outType);
-
-        var replace = AccessTools.Method(api, "ReplaceSource", new[] { typeof(string), catEnumType, recEnumType });
+            typeof(float?), typeof(float?), typeof(float?), typeof(string), typeof(string)
+        });
+        var dictInterface = typeof(IReadOnlyDictionary<,>).MakeGenericType(typeof(int), overlayType);
+        var setOverlay = AccessTools.Method(api, "SetRecipeOverlay", new[]
+        {
+            typeof(string), typeof(Recipe), overlayType, dictInterface
+        });
         var clear = AccessTools.Method(api, "ClearSource", new[] { typeof(string) });
         var refresh = AccessTools.Method(api, "Refresh", Type.EmptyTypes);
 
-        var cCtor = catType.GetConstructor(new[]
+        if (oCtor == null || setOverlay == null || clear == null || refresh == null)
         {
-            typeof(string), typeof(string), typeof(string), typeof(string), typeof(UnityEngine.Sprite), typeof(string)
-        });
-        var rCtor = recType.GetConstructor(new[]
-        {
-            typeof(string), typeof(string), ingEnumType, outEnumType,
-            typeof(string), typeof(string), typeof(string), typeof(string)
-        });
-        var iCtor = ingType.GetConstructor(new[]
-        {
-            typeof(string), typeof(float), typeof(bool), typeof(bool), typeof(bool),
-            typeof(string), typeof(float), typeof(string), typeof(string), typeof(string)
-        });
-        var oCtor = outType.GetConstructor(new[]
-        {
-            typeof(string), typeof(int), typeof(bool), typeof(float), typeof(string)
-        });
-
-        if (replace == null || clear == null || refresh == null ||
-            cCtor == null || rCtor == null || iCtor == null || oCtor == null)
-        {
-            warn("已检测到 NotEnoughItems.RecipeApi，但接口签名不完整，已回退到旧版兼容。");
+            warn?.Invoke("已检测到 NotEnoughItems.RecipeSlotOverlay，但接口签名不完整，已回退到旧版兼容。");
             return false;
         }
 
-        categoryType = catType;
-        recipeApiType = recType;
-        apiReplaceSource = replace;
+        var neiAsm = api.Assembly;
+        var pluginType = neiAsm.GetType("NotEnoughItems.Plugin");
+        pluginInstance = pluginType == null ? null : AccessTools.Property(pluginType, "Instance");
+        pluginChinese = pluginType == null ? null : AccessTools.Property(pluginType, "Chinese");
+
+        isDeleted = deletedCheck;
+        if (harmony != null)
+        {
+            var recipeType = neiAsm.GetType("NotEnoughItems.Recipe");
+            var fromNative = recipeType == null ? null : AccessTools.Method(recipeType, "FromNative");
+            if (fromNative != null && fromNative.IsStatic && fromNative.GetParameters().Length >= 1 &&
+                fromNative.GetParameters()[0].ParameterType == typeof(Recipe))
+            {
+                var patchInfo = Harmony.GetPatchInfo(fromNative);
+                if (patchInfo == null || !patchInfo.Owners.Contains(harmony.Id))
+                {
+                    harmony.Patch(fromNative,
+                        prefix: new HarmonyMethod(typeof(NeiBridge), nameof(SkipDeletedNative)) { priority = Priority.First });
+                }
+            }
+            else
+            {
+                warn?.Invoke("已检测到 NotEnoughItems.RecipeApi，但无法定位 Recipe.FromNative，已删除配方过滤未启用。");
+            }
+        }
+
+        slotOverlayCtor = oCtor;
+        inputOverlayDictType = typeof(Dictionary<,>).MakeGenericType(typeof(int), overlayType);
+        apiSetRecipeOverlay = setOverlay;
         apiClearSource = clear;
         apiRefresh = refresh;
-        categoryCtor = cCtor;
-        recipeCtor = rCtor;
-        ingredientCtor = iCtor;
-        outputCtor = oCtor;
+        OverlaidRecipes.Clear();
+        hasSyncedLanguage = false;
         UsingOfficialApi = true;
         return true;
     }
@@ -92,12 +103,40 @@ internal static partial class NeiBridge
         if (!UsingOfficialApi) return;
         try
         {
-            // Keep custom/modified recipes in the game's native Recipes list so NEI shows
-            // them under its normal crafting category/source instead of a separate mia:custom tab.
-            if (apiClearSource != null)
-                apiClearSource.Invoke(null, new object[] { SourceId });
-            else if (apiReplaceSource != null && categoryType != null && recipeApiType != null)
-                apiReplaceSource.Invoke(null, new object[] { SourceId, CreateList(categoryType), CreateList(recipeApiType) });
+            bool chinese = NeiChinese;
+            lastSyncedChinese = chinese;
+            hasSyncedLanguage = true;
+
+            var active = new HashSet<Recipe>(RecipeReference.Instance);
+            if (recipes != null && apiSetRecipeOverlay != null && slotOverlayCtor != null)
+            {
+                foreach (var native in recipes)
+                {
+                    if (native?.result == null || active.Contains(native)) continue;
+                    if (isDeleted?.Invoke(native) == true) continue;
+
+                    var outputOverlay = BuildOutputOverlay(native, chinese);
+                    var inputOverlays = BuildInputOverlays(native, chinese);
+                    if (outputOverlay == null && inputOverlays == null) continue;
+
+                    apiSetRecipeOverlay.Invoke(null, new object[] { SourceId, native, outputOverlay, inputOverlays });
+                    active.Add(native);
+                }
+            }
+
+            if (apiSetRecipeOverlay != null)
+            {
+                foreach (var weak in OverlaidRecipes)
+                {
+                    if (weak.TryGetTarget(out var previous) && !active.Contains(previous))
+                        apiSetRecipeOverlay.Invoke(null, new object[] { SourceId, previous, null, null });
+                }
+            }
+
+            OverlaidRecipes.Clear();
+            foreach (var recipe in active)
+                OverlaidRecipes.Add(new WeakReference<Recipe>(recipe));
+
             apiRefresh?.Invoke(null, null);
         }
         catch
@@ -106,52 +145,106 @@ internal static partial class NeiBridge
         }
     }
 
-    private static string BuildRecipeDescription(Recipe native, CraftRules.ResultDurabilityRule resultRule, bool chinese)
+    internal static void RefreshIfLanguageChanged()
     {
-        var lines = new List<string>();
-        int outAmount = native.result.isLiquid
-            ? Math.Max(1, (int)Math.Round(native.result.resultCondition))
-            : Math.Max(1, native.result.amount);
-        string perCraft = native.result.isLiquid ? outAmount + " mL" : "×" + outAmount;
-        lines.Add(MiaText.Get("nei.yield", chinese, perCraft));
-
-        if (!native.result.isLiquid && resultRule != null)
-        {
-            string badge = SignedPercent(resultRule.DeltaPercent);
-            string before = resultRule.BaseCondition.ToString("0.###%", CultureInfo.InvariantCulture);
-            string after = native.result.resultCondition.ToString("0.###%", CultureInfo.InvariantCulture);
-            lines.Add(MiaText.Get("nei.output_delta", chinese, badge, before, after));
-        }
-
-        if (native.items != null)
-        {
-            foreach (var item in native.items)
-            {
-                var rule = item == null ? null : CraftRules.For(item);
-                if (rule?.DeltaPercent is not float delta) continue;
-                string name = item.specific ? item.specificId : (item.quality?.id ?? "?");
-                string key = delta > 0f ? "nei.durability_gain" : delta < 0f ? "nei.durability_cost" : "nei.durability_check_only";
-                string text = delta == 0f
-                    ? MiaText.Get(key, chinese)
-                    : MiaText.Get(key, chinese, Math.Abs(delta).ToString("0.###", CultureInfo.InvariantCulture));
-                lines.Add(name + ": " + text);
-            }
-        }
-        return string.Join("\n", lines);
+        if (!Installed || !UsingOfficialApi || !hasSyncedLanguage) return;
+        if (NeiChinese == lastSyncedChinese) return;
+        Invalidate();
     }
 
-    private static string BuildIngredientLabel(CraftRules rule, bool chinese)
+    private static object BuildOutputOverlay(Recipe native, bool chinese)
     {
+        if (native?.result == null) return null;
+        string customName = CraftRules.Name(native);
+        var resultRule = native.result.isLiquid ? null : CraftRules.ResultRule(native);
+        bool editedOutput = CraftRules.IsEditedOutput(native.result);
+        if (customName == null && resultRule == null && !editedOutput) return null;
+
+        int outAmount = native.result.isLiquid && native.result.amount > 0
+            ? (int)Math.Max(0d, Math.Min(int.MaxValue, Math.Round((double)native.result.resultCondition)))
+            : native.result.amount;
+        string perCraft = native.result.isLiquid ? outAmount + " mL" : "×" + outAmount;
+
+        var lines = new List<string>(2);
+        if (customName != null) lines.Add(customName);
+        lines.Add(MiaText.Get("nei.yield", chinese, perCraft));
+        string tooltipExtra = string.Join("\n", lines);
+
+        float? deltaPercent = null;
+        float? baseCondition = null;
+        string badge = null;
+        if (resultRule != null && !float.IsNaN(resultRule.DeltaPercent) && !float.IsInfinity(resultRule.DeltaPercent))
+        {
+            deltaPercent = resultRule.DeltaPercent;
+            baseCondition = Clamp01(resultRule.BaseCondition);
+            if (resultRule.DeltaPercent == 0f)
+                badge = "±0%";
+        }
+
+        return CreateOverlay(deltaPercent, baseCondition, null, badge, tooltipExtra);
+    }
+
+    private static IDictionary BuildInputOverlays(Recipe native, bool chinese)
+    {
+        if (native?.items == null || inputOverlayDictType == null) return null;
+        IDictionary map = null;
+        int slotIndex = 0;
+        foreach (var item in native.items)
+        {
+            if (item == null) continue;
+            var overlay = BuildInputOverlay(item, chinese);
+            if (overlay != null)
+            {
+                map ??= (IDictionary)Activator.CreateInstance(inputOverlayDictType);
+                map[slotIndex] = overlay;
+            }
+            slotIndex++;
+        }
+        return map;
+    }
+
+    private static object BuildInputOverlay(RecipeItem item, bool chinese)
+    {
+        if (item == null || item.isLiquid) return null;
+        var rule = CraftRules.For(item);
         if (rule == null) return null;
-        if (rule.DeltaPercent is > 0f or < 0f)
-            return SignedPercent(rule.DeltaPercent.Value);
-        if (rule.RequiredPercent is > 0f)
-            return "≥" + NeiSlotBadgeSpec.FormatPercent(rule.RequiredPercent.Value);
+
+        if (rule.DeltaPercent is float delta && !float.IsNaN(delta) && !float.IsInfinity(delta))
+        {
+            if (delta < 0f)
+            {
+                string tooltip = MiaText.Get("nei.durability_cost", chinese,
+                    Math.Abs(delta).ToString("0.###", CultureInfo.InvariantCulture));
+                return CreateOverlay(delta, null, Clamp01(rule.Cost), null, tooltip);
+            }
+            if (delta > 0f)
+            {
+                string tooltip = MiaText.Get("nei.durability_gain", chinese,
+                    delta.ToString("0.###", CultureInfo.InvariantCulture));
+                return CreateOverlay(delta, null, 0f, null, tooltip);
+            }
+            // Explicit 0%: check-only, no wear; empty badge suppresses redundant "0%" on the slot.
+            return CreateOverlay(0f, null, 0f, string.Empty, MiaText.Get("nei.durability_check_only", chinese));
+        }
+
+        // Only RequiredPercent is set (DeltaPercent is null).
+        // When destroyItem is false, CraftRules.UseOriginal checks minimum without wearing the item.
+        if (!item.destroyItem)
+            return CreateOverlay(0f, null, 0f, string.Empty, MiaText.Get("nei.durability_check_only", chinese));
+
+        // Whole-item consumed with MinimumCondition is represented natively by NEI.
         return null;
     }
 
-    private static IList CreateList(Type elementType) =>
-        (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(elementType));
+    private static float Clamp01(float value) =>
+        float.IsNaN(value) || value < 0f ? 0f : value > 1f ? 1f : value;
+
+    private static object CreateOverlay(float? conditionDeltaPercent, float? baseCondition,
+        float? conditionCost, string badge, string tooltipExtra) =>
+        slotOverlayCtor.Invoke(new object[]
+        {
+            conditionDeltaPercent, baseCondition, conditionCost, badge, tooltipExtra
+        });
 
     private static void ClearOfficialApi()
     {
@@ -161,14 +254,13 @@ internal static partial class NeiBridge
         }
         UsingOfficialApi = false;
         getRecipes = null;
-        apiReplaceSource = null;
+        apiSetRecipeOverlay = null;
         apiClearSource = null;
         apiRefresh = null;
-        categoryCtor = null;
-        recipeCtor = null;
-        ingredientCtor = null;
-        outputCtor = null;
-        categoryType = null;
-        recipeApiType = null;
+        slotOverlayCtor = null;
+        inputOverlayDictType = null;
+        OverlaidRecipes.Clear();
+        hasSyncedLanguage = false;
+        lastSyncedChinese = false;
     }
 }

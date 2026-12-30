@@ -188,6 +188,7 @@ public sealed class Plugin : BaseUnityPlugin
         nextPoll = Time.realtimeSinceStartup + .04f;
         try
         {
+            NeiBridge.RefreshIfLanguageChanged();
             if (sync.Tick(Time.realtimeSinceStartup))
             {
                 if (!remote)

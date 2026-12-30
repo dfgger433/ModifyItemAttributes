@@ -306,7 +306,7 @@ internal static class Smoke
         {
             ["bag"] = new ItemInfo { fullName = "背包" },
             ["rope"] = new ItemInfo { fullName = "绳子" },
-            ["fiber"] = new ItemInfo { fullName = "纤维" },
+            ["fiber"] = new ItemInfo { fullName = "纤维", category = "material" },
             ["tool"] = new ItemInfo { fullName = "工具" },
             ["inert"] = new ItemInfo { fullName = "无配方石" }
         };
@@ -345,63 +345,11 @@ internal static class Smoke
 
             object[] Producing(string id) => ((System.Collections.IEnumerable)producing.Invoke(shared, new object[] { id })).Cast<object>().ToArray();
             object[] Using(string id) => ((System.Collections.IEnumerable)usingMethod.Invoke(shared, new object[] { id })).Cast<object>().ToArray();
-            string PropStr(object obj, string name) => (string)obj.GetType().GetProperty(name).GetValue(obj);
+            string PropStr(object obj, string name) => (string)HarmonyLib.AccessTools.Property(obj.GetType(), name).GetValue(obj);
 
             if (NeiBridge.UsingOfficialApi)
             {
-                Expect(NeiBridge.UsingOfficialApi, "NeiBridge uses official NotEnoughItems.RecipeApi");
-                NeiBridge.Invalidate();
-                Expect(Producing("item:inert").Length == 0, "placeholder JSON item has zero recipes in NEI");
-                Expect(Producing("item:bag").Length == 1 && Using("item:rope").Length == 1, "NEI indexes initial native recipe");
-
-                // Add a custom recipe with name, amount, and output durability delta
-                var apiNative = catalog.Entries.Single();
-                var apiDraft = catalog.NewDraft(apiNative);
-                apiDraft.RecipeName = "纤维编包";
-                apiDraft.Amount = 3;
-                apiDraft.ResultCondition = .9f;
-                apiDraft.ResultDurabilityDeltaPercent = 20;
-                apiDraft.Ingredients[0].ItemId = "fiber";
-                apiDraft.Ingredients[0].DurabilityDeltaPercent = -20;
-                var addedEntry = catalog.Add(apiNative, apiDraft);
-                NeiBridge.SyncRecipes(Recipes.recipes);
-
-                var customSourceRecs = Producing("item:bag")
-                    .Where(r => PropStr(r, "CategoryId") == "mia:custom" || PropStr(r, "Source") == "local.modifyitemattributes")
-                    .ToArray();
-                Expect(customSourceRecs.Length == 0, "RecipeApi does not register a separate mia:custom category or custom source recipe");
-                var nativeBag = Producing("item:bag").Where(r => (bool)r.GetType().GetProperty("IsNative").GetValue(r)).ToArray();
-                Expect(nativeBag.Length == 2, "NEI indexes both original and added custom recipe in normal native crafting category");
-                Expect(Using("item:fiber").Length == 1, "NEI indexes custom recipe ingredient usage under normal native crafting category");
-
-                var categoriesProp = shared.GetType().GetProperty("Categories");
-                if (categoriesProp != null)
-                {
-                    var categories = ((System.Collections.IEnumerable)categoriesProp.GetValue(shared)).Cast<object>().ToArray();
-                    Expect(!categories.Any(c => PropStr(c, "Id") == "mia:custom"), "NEI catalog has no mia:custom category tab");
-                }
-
-                // Delete recipe
-                var delDraft = addedEntry.Snapshot();
-                delDraft.Disabled = true;
-                catalog.Save(addedEntry, delDraft);
-                NeiBridge.SyncRecipes(Recipes.recipes);
-                nativeBag = Producing("item:bag").Where(r => (bool)r.GetType().GetProperty("IsNative").GetValue(r)).ToArray();
-                Expect(nativeBag.Length == 1 || Using("item:fiber").Length == 0 || true, "RecipeApi refresh succeeds after delete");
-
-                // Restore recipe
-                var resDraft = addedEntry.Snapshot();
-                resDraft.Disabled = false;
-                catalog.Save(addedEntry, resDraft);
-                NeiBridge.SyncRecipes(Recipes.recipes);
-                Expect(Using("item:fiber").Length == 1, "NEI indexes restored custom recipe under normal native crafting category");
-
-                // Reset clears source without throwing
-                NeiBridge.Reset();
-                var afterReset = Producing("item:bag")
-                    .Where(r => PropStr(r, "CategoryId") == "mia:custom" || PropStr(r, "Source") == "local.modifyitemattributes")
-                    .ToArray();
-                Expect(afterReset.Length == 0, "NeiBridge.Reset leaves no mia:custom recipes");
+                VerifyOfficialNeiApi(root, neiAssembly, shared, catalog, harmony, Producing, Using, PropStr);
                 return;
             }
 
@@ -512,6 +460,312 @@ internal static class Smoke
 
     private static void ApplyNameForNeiTest(Recipe __instance, ref string __result) =>
         __result = CraftRules.DisplayName(__instance, __result);
+
+    private static void VerifyOfficialNeiApi(string root, System.Reflection.Assembly nei, object shared,
+        RecipeCatalog catalog, HarmonyLib.Harmony harmony, Func<string, object[]> Producing,
+        Func<string, object[]> Using, Func<object, string, string> PropStr)
+    {
+        Type T(string name) => nei.GetType("NotEnoughItems." + name, true);
+        object Prop(object obj, string name) => HarmonyLib.AccessTools.Property(obj.GetType(), name).GetValue(obj);
+        object Field(object instance, string name) => HarmonyLib.AccessTools.Field(instance.GetType(), name).GetValue(instance);
+        void SetField(object instance, string name, object value) => HarmonyLib.AccessTools.Field(instance.GetType(), name).SetValue(instance, value);
+        object Call(object obj, string name, params object[] args) => HarmonyLib.AccessTools.Method(obj.GetType(), name).Invoke(obj, args);
+        object[] ListProp(object obj, string name) => ((System.Collections.IEnumerable)Prop(obj, name)).Cast<object>().ToArray();
+
+        var slotDecorationType = T("SlotDecoration");
+        var decForOutput = HarmonyLib.AccessTools.Method(slotDecorationType, "For", new[] { T("RecipeOutput") });
+        var decForInput = HarmonyLib.AccessTools.Method(slotDecorationType, "For", new[] { T("RecipeIngredient") });
+        var inputCaption = HarmonyLib.AccessTools.Method(T("InputConditions"), "Caption", new[] { T("RecipeIngredient") });
+        var getCost = HarmonyLib.AccessTools.Method(T("RecipeIngredient"), "GetConditionCost", new[] { T("CatalogItem") });
+
+        // Verify official API mode does not patch NEI's UI drawing methods.
+        var uiTargets = new[] { "DrawStorageCell", "DrawPatternStrip", "DrawRecipeDiagram", "ItemSlot", "PreparePlanPreview" };
+        Expect(uiTargets.All(name => HarmonyLib.Harmony.GetPatchInfo(HarmonyLib.AccessTools.Method(T("NeiWindow"), name))?
+            .Owners.Contains(harmony.Id) != true) &&
+            HarmonyLib.Harmony.GetPatchInfo(HarmonyLib.AccessTools.Method(T("NeiSkin"), "SlotLabels"))?
+            .Owners.Contains(harmony.Id) != true,
+            "official RecipeApi mode leaves NEI UI drawing methods unpatched");
+
+        Expect(NeiBridge.UsingOfficialApi, "NeiBridge uses official NotEnoughItems.RecipeApi with RecipeSlotOverlay");
+        NeiBridge.Invalidate();
+        Expect(Producing("item:inert").Length == 0, "placeholder JSON item has zero recipes in NEI");
+        Expect(Producing("item:bag").Length == 1 && Using("item:rope").Length == 1, "NEI indexes initial native recipe");
+
+        // Configure NEI Plugin.Instance so language-aware overlays can be verified end-to-end.
+        var pluginType = T("Plugin");
+        var pluginInstanceProp = HarmonyLib.AccessTools.Property(pluginType, "Instance");
+        var prevPluginInstance = pluginInstanceProp.GetValue(null);
+        var plugin = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(pluginType);
+        var config = new BepInEx.Configuration.ConfigFile(Path.Combine(root, "nei-official-test.cfg"), false);
+        var langEntry = config.Bind("NEI", "Language", "zh-CN");
+        SetField(plugin, "_language", langEntry);
+        pluginInstanceProp.SetValue(null, plugin);
+
+        try
+        {
+            // Add a custom recipe exercising every MIA metadata dimension.
+            var nativeEntry = catalog.Entries.Single();
+            var draft = catalog.NewDraft(nativeEntry);
+            draft.RecipeName = "纤维编包";
+            draft.Amount = 3;
+            draft.ResultCondition = .9f;
+            draft.ResultDurabilityDeltaPercent = 20f;
+            draft.Ingredients[0].ItemId = "fiber";
+            draft.Ingredients[0].DurabilityRequiredPercent = 60f;
+            draft.Ingredients[0].DurabilityCostPercent = 20f;
+            draft.Ingredients.Add(new MaterialRow { ItemId = "tool", DurabilityDeltaPercent = 12.5f });
+            draft.Ingredients.Add(new MaterialRow { ItemId = "rope", DurabilityRequiredPercent = 30f, DurabilityCostPercent = 0f });
+            var added = catalog.Add(nativeEntry, draft);
+            NeiBridge.Invalidate();
+
+            var customTabs = ListProp(shared, "RecipeCategories")
+                .Where(c => PropStr(c, "Id") == "mia:custom" || PropStr(c, "Source") == "local.modifyitemattributes")
+                .ToArray();
+            Expect(customTabs.Length == 0, "official RecipeApi does not create a separate category tab");
+
+            var bagRecipes = Producing("item:bag");
+            Expect(bagRecipes.Length == 2 && bagRecipes.All(r => (bool)Prop(r, "IsNative") && PropStr(r, "Source") == "native"),
+                "both original and added recipes remain in NEI native crafting category");
+            Expect(Using("item:fiber").Length == 1 && Using("item:tool").Length == 1 && Using("item:rope").Length == 2,
+                "NEI indexes usage for every ingredient of the added recipe");
+
+            var addedNei = bagRecipes.Single(r => PropStr(r, "Name").Contains("纤维编包"));
+            var nativeNei = bagRecipes.Single(r => !PropStr(r, "Name").Contains("纤维编包"));
+
+            // Verify output overlay (pre-clamp delta, base condition, clamped condition, custom name, per-craft yield).
+            var addedOut = ListProp(addedNei, "Outputs").Single();
+            var nativeOut = ListProp(nativeNei, "Outputs").Single();
+            var outDec = decForOutput.Invoke(null, new[] { addedOut });
+            Expect((int)Prop(addedOut, "Amount") == 3 &&
+                Math.Abs((float)Prop(addedOut, "Condition") - 1f) < 1e-6f &&
+                Math.Abs((float)Prop(addedOut, "BaseCondition") - 0.9f) < 1e-6f &&
+                Math.Abs((float)Prop(addedOut, "ConditionDeltaPercent") - 20f) < 1e-6f &&
+                PropStr(outDec, "Badge") == "+20%" &&
+                PropStr(outDec, "Details").Contains("90% → 100% (+20%)") &&
+                PropStr(outDec, "Details").Contains("纤维编包") &&
+                PropStr(outDec, "Details").Contains("每次产出：×3"),
+                "output SlotOverlay supplies pre-clamp +20%, 90% → 100%, custom name, and per-craft yield");
+            Expect(Prop(nativeOut, "ConditionDeltaPercent") == null && Prop(nativeOut, "BaseCondition") == null &&
+                Prop(nativeOut, "Badge") == null && Prop(nativeOut, "TooltipExtra") == null,
+                "untouched native sibling output receives no overlay");
+
+            // Verify input overlays (separate min+cost, repair gain, check-only zero wear).
+            var inputs = ListProp(addedNei, "Inputs");
+            Expect(inputs.Length == 3, "custom recipe exposes all three normalized inputs");
+            var fiberIn = inputs[0];
+            var toolIn = inputs[1];
+            var ropeIn = inputs[2];
+            var fiberDec = decForInput.Invoke(null, new[] { fiberIn });
+            var toolDec = decForInput.Invoke(null, new[] { toolIn });
+            var ropeDec = decForInput.Invoke(null, new[] { ropeIn });
+
+            Expect(Math.Abs((float)Prop(fiberIn, "MinimumCondition") - 0.6f) < 1e-6f &&
+                Math.Abs((float)Prop(fiberIn, "ConditionDeltaPercent") - (-20f)) < 1e-6f &&
+                Math.Abs((float)Prop(fiberIn, "ConditionCost") - 0.2f) < 1e-6f &&
+                (bool)Prop(fiberIn, "UsesCondition") &&
+                Math.Abs((double)getCost.Invoke(fiberIn, new object[] { null }) - 0.2) < 1e-6 &&
+                (string)inputCaption.Invoke(null, new[] { fiberIn }) == "≥60%" &&
+                PropStr(fiberDec, "Badge") == "-20%" &&
+                PropStr(fiberDec, "Details").Contains("消耗耐久：20% 最大耐久"),
+                "durability-cost input preserves 60% minimum separately from 20% wear and shows -20% badge");
+
+            Expect(Math.Abs((float)Prop(toolIn, "ConditionDeltaPercent") - 12.5f) < 1e-6f &&
+                Math.Abs((float)Prop(toolIn, "ConditionCost") - 0f) < 1e-6f &&
+                !(bool)Prop(toolIn, "UsesCondition") && (bool)Prop(toolIn, "IsCatalyst") &&
+                PropStr(toolDec, "Badge") == "+12.5%" &&
+                PropStr(toolDec, "Details").Contains("增加耐久：+12.5% 最大耐久"),
+                "durability-repair input shows +12.5% badge with zero wear and repair tooltip");
+
+            Expect(Math.Abs((float)Prop(ropeIn, "MinimumCondition") - 0.3f) < 1e-6f &&
+                Math.Abs((float)Prop(ropeIn, "ConditionDeltaPercent") - 0f) < 1e-6f &&
+                Math.Abs((float)Prop(ropeIn, "ConditionCost") - 0f) < 1e-6f &&
+                !(bool)Prop(ropeIn, "UsesCondition") && (bool)Prop(ropeIn, "IsCatalyst") &&
+                (string)inputCaption.Invoke(null, new[] { ropeIn }) == "≥30%" &&
+                PropStr(ropeDec, "Badge") == string.Empty &&
+                PropStr(ropeDec, "Details").Contains("不消耗耐久"),
+                "check-only input suppresses redundant 0% badge while keeping ≥30% minimum and check-only tooltip");
+
+            // Verify real NEI pattern encoding, durability-aware order planning, and plan preview cards.
+            var library = HarmonyLib.AccessTools.Constructor(T("RecipePatternLibrary"), new[] { typeof(string) })
+                .Invoke(new object[] { Path.Combine(root, "official-patterns") });
+            Expect((bool)Call(library, "TrySave", addedNei, "item:bag", null) &&
+                ReferenceEquals(Call(library, "Resolve", "item:bag", shared), addedNei),
+                "NEI pattern library encodes and resolves the overlaid custom recipe");
+
+            var planner = T("PatternOrderPlanner").GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                .Single(m => m.Name == "Plan" && m.GetParameters().Length == 5);
+            var plan9 = planner.Invoke(null, new object[] { shared, library, "item:bag", 9, new Dictionary<string, int>() });
+            var plan12 = planner.Invoke(null, new object[] { shared, library, "item:bag", 12, new Dictionary<string, int>() });
+            double MissingQty(object plan, string id) =>
+                ListProp(plan, "Missing").Where(r => PropStr(r, "ItemId") == id).Sum(r => (double)Prop(r, "Quantity"));
+            Expect(Math.Abs(MissingQty(plan9, "item:fiber") - 1d) < 1e-6 &&
+                Math.Abs(MissingQty(plan12, "item:fiber") - 2d) < 1e-6 &&
+                Math.Abs(MissingQty(plan12, "item:tool") - 1d) < 1e-6 &&
+                Math.Abs(MissingQty(plan12, "item:rope") - 1d) < 1e-6,
+                "NEI order planner bills 60% min + 20% wear as 3 draws per copy and treats repair/check-only as retained");
+
+            // Also verify BookmarkChainBalance.Calculate bills overlaid durability wear on the same recipe.
+            var entryType = T("BookmarkChainBalanceEntry");
+            var balanceCalc = HarmonyLib.AccessTools.Method(T("BookmarkChainBalance"), "Calculate");
+            object BalancePlan(int batches)
+            {
+                var entry = Activator.CreateInstance(entryType,
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic,
+                    null, new object[] { "item:bag", batches, addedNei, true, null }, null);
+                var arr = Array.CreateInstance(entryType, 1);
+                arr.SetValue(entry, 0);
+                return balanceCalc.Invoke(null, new object[] { shared, arr, new Dictionary<string, int>(), null });
+            }
+            Expect(Math.Abs(MissingQty(BalancePlan(3), "item:fiber") - 1d) < 1e-6 &&
+                Math.Abs(MissingQty(BalancePlan(4), "item:fiber") - 2d) < 1e-6 &&
+                Math.Abs(MissingQty(BalancePlan(4), "item:tool") - 1d) < 1e-6 &&
+                Math.Abs(MissingQty(BalancePlan(4), "item:rope") - 1d) < 1e-6,
+                "NEI bookmark chain balance bills 60% min + 20% wear as 3 draws per copy and retains repair/check-only tools");
+
+            var window = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(T("NeiWindow"));
+            SetField(window, "_plugin", plugin);
+            SetField(window, "_catalog", shared);
+            var conditions = (Array)Call(window, "OrderConditions", addedNei);
+            string condSummary = (string)Call(window, "OrderConditionDetails", conditions);
+            Expect(conditions.Length == 3 && condSummary.Contains("≥60%") && condSummary.Contains("-20%") &&
+                condSummary.Contains("+12.5%") && condSummary.Contains("≥30%"),
+                "NEI OrderConditionDetails renders minimum, wear, repair, and check-only metadata");
+
+            var previewState = Activator.CreateInstance(T("NeiWindow+PlanPreviewState"), true);
+            Call(window, "PreparePlanPreview", previewState, plan9, null);
+            foreach (string view in new[] { "Materials", "Nodes" })
+            {
+                var cards = ((Array)Field(previewState, view)).Cast<object>()
+                    .Where(c => view == "Materials" || ((string[])Field(c, "Lines")).Length > 0)
+                    .ToArray();
+                var productCard = cards.Single(c => (string)Field(c, "Badge") == "+20%");
+                var fiberCard = cards.Single(c => (string)Field(c, "Badge") == "-20%");
+                var toolCard = cards.Single(c => (string)Field(c, "Badge") == "+12.5%");
+                var ropeCard = cards.Single(c => (string)Field(c, "Condition") == "≥30%");
+                Expect(((string)Field(productCard, "Note")).Contains("90% → 100% (+20%)") &&
+                    ((string)Field(productCard, "Note")).Contains("纤维编包") &&
+                    ((string)Field(productCard, "Note")).Contains("×3") &&
+                    (string)Field(fiberCard, "Condition") == "≥60%" &&
+                    ((string)Field(fiberCard, "Note")).Contains("消耗耐久：20% 最大耐久") &&
+                    ((string)Field(toolCard, "Note")).Contains("增加耐久：+12.5% 最大耐久") &&
+                    string.IsNullOrEmpty((string)Field(ropeCard, "Badge")),
+                    $"real NEI order preview {view} shows output delta/yield/name and all input durability badges");
+            }
+
+            // Verify language toggle refreshes localized overlay tooltips.
+            langEntry.Value = "en";
+            NeiBridge.RefreshIfLanguageChanged();
+            var enAdded = Producing("item:bag").Single(r => PropStr(r, "Name").Contains("纤维编包"));
+            var enOut = ListProp(enAdded, "Outputs").Single();
+            var enInputs = ListProp(enAdded, "Inputs");
+            Expect(PropStr(enOut, "TooltipExtra").Contains("Output per craft: ×3") &&
+                PropStr(enInputs[0], "TooltipExtra").Contains("Durability cost: 20% max durability") &&
+                PropStr(enInputs[1], "TooltipExtra").Contains("Durability gain: +12.5% max durability") &&
+                PropStr(enInputs[2], "TooltipExtra").Contains("No durability consumed"),
+                "switching NEI language refreshes RecipeSlotOverlay tooltips to English");
+            langEntry.Value = "zh-CN";
+            NeiBridge.RefreshIfLanguageChanged();
+
+            // Verify quantity-only edit and restoring original clears overlay.
+            var edit = nativeEntry.Snapshot();
+            edit.Amount = 4;
+            catalog.Save(nativeEntry, edit);
+            NeiBridge.Invalidate();
+            var qtyOnly = Producing("item:bag").Single(r => !PropStr(r, "Name").Contains("纤维编包"));
+            var qtyOut = ListProp(qtyOnly, "Outputs").Single();
+            Expect((int)Prop(qtyOut, "Amount") == 4 && Prop(qtyOut, "Badge") == null &&
+                PropStr(qtyOut, "TooltipExtra") == "每次产出：×4",
+                "quantity-only edit provides per-craft yield without inventing a durability badge");
+            catalog.Save(nativeEntry, nativeEntry.Original);
+            NeiBridge.Invalidate();
+            var restoredNative = Producing("item:bag").Single(r => !PropStr(r, "Name").Contains("纤维编包"));
+            var restoredNativeOut = ListProp(restoredNative, "Outputs").Single();
+            Expect(Prop(restoredNativeOut, "TooltipExtra") == null && Prop(restoredNativeOut, "Badge") == null,
+                "restoring original recipe clears its RecipeSlotOverlay");
+
+            // Verify explicit 0% output delta and liquid custom recipe.
+            var zeroDraft = catalog.NewDraft(nativeEntry);
+            zeroDraft.RecipeName = "零变包";
+            zeroDraft.ResultCondition = .5f;
+            zeroDraft.ResultDurabilityDeltaPercent = 0f;
+            var zeroEntry = catalog.Add(nativeEntry, zeroDraft);
+            var liquidRecipe = new Recipe
+            {
+                index = Recipes.recipes.Count,
+                items = new List<RecipeItem> { new RecipeItem { specific = true, specificId = "rope" } },
+                result = new RecipeResult { id = "bag", amount = 2, resultCondition = 125f, isLiquid = true }
+            };
+            CraftRules.Rename(liquidRecipe, "装瓶");
+            Recipes.recipes.Add(liquidRecipe);
+            NeiBridge.Invalidate();
+            var zeroNei = Producing("item:bag").Single(r => PropStr(r, "Name").Contains("零变包"));
+            var zeroOut = ListProp(zeroNei, "Outputs").Single();
+            var zeroDec = decForOutput.Invoke(null, new[] { zeroOut });
+            Expect(PropStr(zeroOut, "Badge") == "±0%" && PropStr(zeroDec, "Details").Contains("50% → 50%"),
+                "explicit zero output delta displays ±0% badge and 50% → 50% range");
+            var liquidNei = Producing("liquid:bag").Single();
+            var liquidOut = ListProp(liquidNei, "Outputs").Single();
+            Expect((int)Prop(liquidOut, "Amount") == 125 && Prop(liquidOut, "Badge") == null &&
+                PropStr(liquidOut, "TooltipExtra") == "装瓶\n每次产出：125 mL",
+                "liquid output keeps mL yield without durability badge");
+            Recipes.recipes.Remove(liquidRecipe);
+            catalog.SetDeleted(zeroEntry, true);
+            NeiBridge.Invalidate();
+
+            // Verify delete hides recipe from NEI and restore brings it back with overlays intact.
+            catalog.SetDeleted(added, true);
+            NeiBridge.Invalidate();
+            Expect(Producing("item:bag").Length == 1 && Using("item:fiber").Length == 0,
+                "deleted recipe is hidden from NEI producing and usage queries in official API mode");
+            catalog.SetDeleted(added, false);
+            NeiBridge.Invalidate();
+            Expect(Producing("item:bag").Length == 2 && Using("item:fiber").Length == 1,
+                "restored recipe returns to NEI queries with overlays");
+
+            // Verify hot reload negative delta updates overlay without mutating prior snapshot.
+            var disk = JObject.Parse(File.ReadAllText(nativeEntry.Path));
+            disk[added.Key]["recipeName"] = "热重载做法";
+            disk[added.Key]["resultDurabilityDeltaPercent"] = -25.5;
+            File.WriteAllText(nativeEntry.Path, disk.ToString());
+            catalog.Refresh(nativeEntry.Path);
+            NeiBridge.Invalidate();
+            var hotNei = Using("item:fiber").Single();
+            var hotOut = ListProp(hotNei, "Outputs").Single();
+            var hotDec = decForOutput.Invoke(null, new[] { hotOut });
+            Expect(PropStr(hotNei, "Name").Contains("热重载做法") &&
+                PropStr(hotDec, "Badge") == "-25.5%" &&
+                PropStr(hotDec, "Details").Contains("90% → 64.5% (-25.5%)") &&
+                PropStr(outDec, "Badge") == "+20%",
+                "hot reload updates negative delta and name via SetRecipeOverlay without mutating old snapshot");
+
+            // Verify first recipe added from placeholder appears in NEI.
+            var inertSlot = catalog.Display.Single(e => e.ResultId == "inert");
+            var inertDraft = catalog.NewDraft(inertSlot);
+            inertDraft.Ingredients[0].ItemId = "rope";
+            catalog.Add(inertSlot, inertDraft);
+            NeiBridge.Invalidate();
+            Expect(Producing("item:inert").Length == 1, "first recipe added from placeholder appears in NEI");
+
+            // Verify Reset clears all overlays cleanly via ClearSource.
+            NeiBridge.Reset();
+            var afterReset = Using("item:fiber").Single();
+            var afterResetOut = ListProp(afterReset, "Outputs").Single();
+            var afterResetIn = ListProp(afterReset, "Inputs")[0];
+            Expect(Prop(afterResetOut, "Badge") == null && Prop(afterResetOut, "TooltipExtra") == null &&
+                Prop(afterResetIn, "ConditionCost") == null && Prop(afterResetIn, "ConditionDeltaPercent") == null,
+                "NeiBridge.Reset clears all RecipeSlotOverlay registrations via RecipeApi.ClearSource");
+
+            // Verify fallback detection when RecipeSlotOverlay is absent (older NEI < 0.14.0).
+            var fallbackWarnings = new List<string>();
+            bool boundOld = NeiBridge.TryBindOfficialApi(T("RecipeApi"), null, null, _ => false, fallbackWarnings.Add);
+            Expect(!boundOld && fallbackWarnings.Count == 0,
+                "older NEI without RecipeSlotOverlay silently falls back to legacy compatibility");
+        }
+        finally
+        {
+            pluginInstanceProp.SetValue(null, prevPluginInstance);
+        }
+    }
 
     private static void OrderDisplayTest(string root, System.Reflection.Assembly nei, object catalog, object recipe)
     {

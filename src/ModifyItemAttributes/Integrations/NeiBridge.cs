@@ -107,13 +107,13 @@ internal static partial class NeiBridge
         Func<IEnumerable<Recipe>> recipeProvider = null)
     {
         Reset();
-        if (TryBindOfficialApi(warn))
+        if (TryBindOfficialApi(harmony, deletedCheck, warn))
         {
-            isDeleted = deletedCheck;
             getRecipes = recipeProvider;
             Installed = true;
-            if (recipeProvider != null)
-                SyncRecipes(recipeProvider());
+            var initial = recipeProvider?.Invoke();
+            if (initial != null)
+                SyncRecipes(initial);
             return;
         }
         var catalogType = AccessTools.TypeByName("NotEnoughItems.Catalog");
