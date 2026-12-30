@@ -43,8 +43,14 @@ internal readonly struct NeiSlotBadgeSpec
             if (rule.RequiredPercent is > 0f)
             {
                 string min = "≥" + FormatPercent(rule.RequiredPercent.Value);
-                return new NeiSlotBadgeSpec(min, FormatPercent(rule.RequiredPercent.Value), false, false);
+                return new NeiSlotBadgeSpec(min, FormatPercent(rule.RequiredPercent.Value), false, true);
             }
+            if (minimumCondition > 0f)
+            {
+                string min = "≥" + FormatPercent(minimumCondition * 100f);
+                return new NeiSlotBadgeSpec(min, FormatPercent(minimumCondition * 100f), false, true);
+            }
+            return new NeiSlotBadgeSpec(null, null, false, true);
         }
         if (string.IsNullOrWhiteSpace(nativeCaption)) return null;
         string fallback = minimumCondition > 0f ? FormatPercent(minimumCondition * 100f) : nativeCaption;

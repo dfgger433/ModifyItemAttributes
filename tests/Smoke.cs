@@ -244,8 +244,12 @@ internal static class Smoke
 
         var checkOnly = new MaterialRow { ItemId = "tool", DurabilityRequiredPercent = 30, DurabilityCostPercent = 0 }.Build(0, (_, _) => true, _ => true);
         var checkSpec = NeiSlotBadgeSpec.Create(CraftRules.For(checkOnly), "≥30%", 0.3f);
-        Expect(checkSpec.HasValue && checkSpec.Value.PrimaryText == "≥30%" && !checkSpec.Value.IsDurabilityCost && !checkSpec.Value.SuppressToolCorner,
-            "zero-cost check-only tool keeps tool corner and check-only tooltip");
+        Expect(checkSpec.HasValue && checkSpec.Value.PrimaryText == "≥30%" && !checkSpec.Value.IsDurabilityCost && checkSpec.Value.SuppressToolCorner,
+            "zero-cost check-only tool keeps numeric badge only and suppresses tool corner");
+        var checkNoMin = new MaterialRow { ItemId = "tool", DurabilityCostPercent = 0 }.Build(0, (_, _) => true, _ => true);
+        var checkNoMinSpec = NeiSlotBadgeSpec.Create(CraftRules.For(checkNoMin), "工具／不消耗", 0f);
+        Expect(checkNoMinSpec.HasValue && checkNoMinSpec.Value.PrimaryText == null && checkNoMinSpec.Value.SuppressToolCorner,
+            "zero-cost rule without minimum suppresses tool corner and omits text label");
         Expect(NeiBridge.DescribeDurabilityTooltip("工具／不消耗", CraftRules.For(checkOnly), true).Contains("不消耗耐久"),
             "check-only tool tooltip states no durability is consumed");
 

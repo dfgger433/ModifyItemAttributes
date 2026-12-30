@@ -222,8 +222,8 @@ internal static partial class NeiBridge
         if (rule == null) return null;
         if (rule.DeltaPercent is > 0f or < 0f)
             return SignedPercent(rule.DeltaPercent.Value);
-        if (rule.CostPercent == 0f)
-            return MiaText.Get("nei.durability_check_only", chinese);
+        if (rule.RequiredPercent is > 0f)
+            return "≥" + NeiSlotBadgeSpec.FormatPercent(rule.RequiredPercent.Value);
         return null;
     }
 
