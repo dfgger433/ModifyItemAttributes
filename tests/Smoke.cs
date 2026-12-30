@@ -328,7 +328,7 @@ internal static class Smoke
         var simpleNameMethod = HarmonyLib.AccessTools.PropertyGetter(typeof(Recipe), "simpleName");
         var namePatch = typeof(Smoke).GetMethod(nameof(ApplyNameForNeiTest), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
         harmony.Patch(simpleNameMethod, postfix: new HarmonyLib.HarmonyMethod(namePatch));
-        NeiBridge.Install(harmony, catalog.IsDisabled, warnings.Add);
+        NeiBridge.Install(harmony, catalog.IsDisabled, warnings.Add, () => Recipes.recipes);
         Expect(NeiBridge.Installed && warnings.Count == 0, "NeiBridge binds to installed NotEnoughItems without warnings: " + string.Join("; ", warnings));
 
         try
@@ -338,11 +338,68 @@ internal static class Smoke
             var revProp = catalogType.GetProperty("Revision");
             var producing = catalogType.GetMethod("GetRecipesProducing", new[] { typeof(string) });
             var usingMethod = catalogType.GetMethod("GetRecipesUsing", new[] { typeof(string) });
-            var allRecipesProp = catalogType.GetProperty("Recipes");
 
             object[] Producing(string id) => ((System.Collections.IEnumerable)producing.Invoke(shared, new object[] { id })).Cast<object>().ToArray();
             object[] Using(string id) => ((System.Collections.IEnumerable)usingMethod.Invoke(shared, new object[] { id })).Cast<object>().ToArray();
             string PropStr(object obj, string name) => (string)obj.GetType().GetProperty(name).GetValue(obj);
+
+            if (NeiBridge.UsingOfficialApi)
+            {
+                Expect(NeiBridge.UsingOfficialApi, "NeiBridge uses official NotEnoughItems.RecipeApi");
+                NeiBridge.Invalidate();
+                Expect(Producing("item:inert").Length == 0, "placeholder JSON item has zero recipes in NEI");
+                Expect(Producing("item:bag").Length == 1 && Using("item:rope").Length == 1, "NEI indexes initial native recipe");
+
+                // Add a custom recipe with name, amount, and output durability delta via RecipeApi
+                var apiNative = catalog.Entries.Single();
+                var apiDraft = catalog.NewDraft(apiNative);
+                apiDraft.RecipeName = "纤维编包";
+                apiDraft.Amount = 3;
+                apiDraft.ResultCondition = .9f;
+                apiDraft.ResultDurabilityDeltaPercent = 20;
+                apiDraft.Ingredients[0].ItemId = "fiber";
+                apiDraft.Ingredients[0].DurabilityDeltaPercent = -20;
+                var addedEntry = catalog.Add(apiNative, apiDraft);
+                NeiBridge.SyncRecipes(Recipes.recipes);
+
+                var apiBag = Producing("item:bag").Where(r => !(bool)r.GetType().GetProperty("IsNative").GetValue(r)).ToArray();
+                Expect(apiBag.Length == 1, "RecipeApi registers custom recipe in NEI catalog");
+                Expect(PropStr(apiBag[0], "Name") == "纤维编包", "RecipeApi preserves custom recipe name");
+                var outputs = ((System.Collections.IEnumerable)apiBag[0].GetType().GetProperty("Outputs").GetValue(apiBag[0])).Cast<object>().ToArray();
+                Expect((int)outputs[0].GetType().GetProperty("Amount").GetValue(outputs[0]) == 3, "RecipeApi preserves custom output amount");
+                Expect(PropStr(apiBag[0], "Description").Contains("+20%") && PropStr(apiBag[0], "Description").Contains("20"),
+                    "RecipeApi description includes output and ingredient durability delta");
+
+                // Update in place (name change)
+                var editDraft = addedEntry.Snapshot();
+                editDraft.RecipeName = "精编纤维包";
+                catalog.Save(addedEntry, editDraft);
+                NeiBridge.SyncRecipes(Recipes.recipes);
+                apiBag = Producing("item:bag").Where(r => !(bool)r.GetType().GetProperty("IsNative").GetValue(r)).ToArray();
+                Expect(apiBag.Length == 1 && PropStr(apiBag[0], "Name") == "精编纤维包", "RecipeApi updates recipe in place without duplication");
+
+                // Delete recipe
+                var delDraft = addedEntry.Snapshot();
+                delDraft.Disabled = true;
+                catalog.Save(addedEntry, delDraft);
+                NeiBridge.SyncRecipes(Recipes.recipes);
+                apiBag = Producing("item:bag").Where(r => !(bool)r.GetType().GetProperty("IsNative").GetValue(r)).ToArray();
+                Expect(apiBag.Length == 0, "RecipeApi removes deleted recipe from NEI catalog");
+
+                // Restore recipe
+                var resDraft = addedEntry.Snapshot();
+                resDraft.Disabled = false;
+                catalog.Save(addedEntry, resDraft);
+                NeiBridge.SyncRecipes(Recipes.recipes);
+                apiBag = Producing("item:bag").Where(r => !(bool)r.GetType().GetProperty("IsNative").GetValue(r)).ToArray();
+                Expect(apiBag.Length == 1, "RecipeApi restores recipe to NEI catalog");
+
+                // Reset clears source
+                NeiBridge.Reset();
+                apiBag = Producing("item:bag").Where(r => !(bool)r.GetType().GetProperty("IsNative").GetValue(r)).ToArray();
+                Expect(apiBag.Length == 0, "NeiBridge.Reset clears registered recipes via RecipeApi.ClearSource");
+                return;
+            }
 
             NeiBridge.Invalidate();
             Expect(Producing("item:inert").Length == 0, "placeholder JSON item has zero recipes in NEI");

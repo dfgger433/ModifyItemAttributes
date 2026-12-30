@@ -62,7 +62,7 @@ public sealed class Plugin : BaseUnityPlugin
         };
         editor.Failed = ex => Logger.LogError("配置保存失败：" + ex);
         harmony.PatchAll(typeof(Plugin));
-        NeiBridge.Install(harmony, IsDeleted, Logger.LogWarning);
+        NeiBridge.Install(harmony, IsDeleted, Logger.LogWarning, () => Recipes.recipes);
         // HarmonyX can run other prefixes even when the original method is skipped.
         // Together submits from its own prefix, so guard its actual click handler as well.
         var commit = AccessTools.TypeByName("Together.CraftCommit");

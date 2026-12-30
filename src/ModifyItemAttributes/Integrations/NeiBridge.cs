@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
@@ -102,9 +103,19 @@ internal static partial class NeiBridge
     internal static bool Installed { get; private set; }
     internal static bool HandlesIngredient(object ingredient) => ingredient != null && IngredientRules.TryGetValue(ingredient, out _);
 
-    internal static void Install(Harmony harmony, Func<Recipe, bool> deletedCheck, Action<string> warn)
+    internal static void Install(Harmony harmony, Func<Recipe, bool> deletedCheck, Action<string> warn,
+        Func<IEnumerable<Recipe>> recipeProvider = null)
     {
         Reset();
+        if (TryBindOfficialApi(warn))
+        {
+            isDeleted = deletedCheck;
+            getRecipes = recipeProvider;
+            Installed = true;
+            if (recipeProvider != null)
+                SyncRecipes(recipeProvider());
+            return;
+        }
         var catalogType = AccessTools.TypeByName("NotEnoughItems.Catalog");
         if (catalogType == null) return;
         try
@@ -180,6 +191,19 @@ internal static partial class NeiBridge
     internal static void Invalidate()
     {
         if (!Installed) return;
+        if (UsingOfficialApi)
+        {
+            try
+            {
+                if (getRecipes != null) SyncRecipes(getRecipes());
+                else apiRefresh?.Invoke(null, null);
+            }
+            catch
+            {
+                // Keep saving, hot reload, and multiplayer sync resilient if NEI is unavailable.
+            }
+            return;
+        }
         try
         {
             var catalog = sharedCatalog?.GetValue(null);
@@ -193,6 +217,7 @@ internal static partial class NeiBridge
 
     internal static void Reset()
     {
+        ClearOfficialApi();
         Installed = false;
         isDeleted = null;
         ResetOrderDisplay();
