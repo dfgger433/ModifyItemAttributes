@@ -23,6 +23,13 @@ internal readonly struct NeiSlotBadgeSpec
     {
         if (rule != null)
         {
+            if (rule.DeltaPercent is > 0f)
+            {
+                string gain = "+" + FormatPercent(rule.DeltaPercent.Value);
+                if (rule.RequiredPercent is { } req && req > 0f)
+                    return new NeiSlotBadgeSpec("≥" + FormatPercent(req), FormatPercent(req), false, true);
+                return new NeiSlotBadgeSpec(gain, gain, false, true);
+            }
             if (rule.CostPercent is > 0f)
             {
                 string cost = "-" + FormatPercent(rule.CostPercent.Value);

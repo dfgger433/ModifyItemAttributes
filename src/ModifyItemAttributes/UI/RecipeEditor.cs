@@ -305,7 +305,9 @@ internal sealed partial class RecipeEditor : IDisposable
         if (next != query) { query = next; Filter(); listScroll = Vector2.zero; }
         var rows = browser.Rows;
         if (rows.Count == 0) Label(23, 149, 275, MiaText.Get(removed ? "list.empty.deleted" : "list.empty.items"), Ink);
-        listScroll = GUI.BeginScrollView(new Rect(18, 139, 290, 525), listScroll, new Rect(0, 0, 267, rows.Count * 56));
+        bool showBlankButton = !attributePage && !removed;
+        float listHeight = showBlankButton ? 485 : 525;
+        listScroll = GUI.BeginScrollView(new Rect(18, 139, 290, listHeight), listScroll, new Rect(0, 0, 267, rows.Count * 56));
         int first = Mathf.Max(0, (int)(listScroll.y / 56));
         for (int i = first; i < Mathf.Min(first + 11, rows.Count); i++)
         {
@@ -338,6 +340,8 @@ internal sealed partial class RecipeEditor : IDisposable
             if (GUI.Button(rect, GUIContent.none, GUIStyle.none) && (!current || (query.Length != 0 && selected != match)) && CanLeave()) Choose(match);
         }
         GUI.EndScrollView();
+        if (showBlankButton && Button(18, 632, 285, MiaText.Get("variant.new_blank"), Lilac) && CanLeave())
+            StartBlankRecipe();
     }
 
     private bool CanLeave()
@@ -528,7 +532,7 @@ internal sealed partial class RecipeEditor : IDisposable
                 GUI.FocusControl(null);
                 break;
             }
-            bool explicitCost = !m.IsLiquid && (numbers.TryGetValue("cost" + i, out var rawCost) ? !string.IsNullOrWhiteSpace(rawCost) : m.DurabilityCostPercent.HasValue);
+            bool explicitCost = !m.IsLiquid && (numbers.TryGetValue("cost" + i, out var rawCost) ? !string.IsNullOrWhiteSpace(rawCost) : (m.DurabilityDeltaPercent.HasValue || m.DurabilityCostPercent.HasValue));
             if (explicitCost) Label(48, y + 50, 117, MiaText.Get("material.by_durability"), Lilac);
             else Toggle(48, y + 50, 117, MiaText.Get("material.destroy"), ref m.DestroyItem);
             Toggle(172, y + 50, 145, MiaText.Get("material.no_max"), ref m.NoMaxCondition);
@@ -545,7 +549,7 @@ internal sealed partial class RecipeEditor : IDisposable
                 Label(48, y + 92, 106, MiaText.Get("material.durability_min"), Blue);
                 OptionalNumber(155, y + 92, 78, "req" + i, m.DurabilityRequiredPercent);
                 Label(247, y + 92, 80, MiaText.Get("material.durability_cost"), Blue);
-                OptionalSigned(325, y + 92, 78, "cost" + i, m.DurabilityCostPercent.HasValue ? -Math.Abs(m.DurabilityCostPercent.Value) : (float?)null);
+                OptionalSigned(325, y + 92, 78, "cost" + i, m.DurabilityDeltaPercent ?? (m.DurabilityCostPercent.HasValue ? -Math.Abs(m.DurabilityCostPercent.Value) : (float?)null));
                 Label(410, y + 92, 135, MiaText.Get(explicitCost ? "material.durability_mode_cost" : "material.durability_mode_legacy"), Lilac, caption);
             }
             if (i > 0 && Button(551, y + 92, 68, MiaText.Get("material.move_up"))) { MoveMaterial(i, i - 1); break; }
@@ -586,12 +590,16 @@ internal sealed partial class RecipeEditor : IDisposable
                 m.QualityId = m.QualityId?.Trim();
                 m.MinimumCondition = ReadNumber("m" + i, MiaText.Get("validate.material_amount"));
                 m.DurabilityRequiredPercent = m.IsLiquid ? null : OptionalValue("req" + i, MiaText.Get("validate.durability_min"));
-                if (m.IsLiquid) m.DurabilityCostPercent = null;
+                if (m.IsLiquid)
+                {
+                    m.DurabilityCostPercent = null;
+                    m.DurabilityDeltaPercent = null;
+                }
                 else
                 {
                     var signedCost = ReadSigned("cost" + i, MiaText.Get("validate.durability_cost"));
-                    if (signedCost is > 0f) throw new InvalidDataException(MiaText.Get("msg.material_positive_delta"));
-                    m.DurabilityCostPercent = signedCost.HasValue ? Math.Abs(signedCost.Value) : (float?)null;
+                    m.DurabilityDeltaPercent = signedCost;
+                    m.DurabilityCostPercent = signedCost is < 0f ? -signedCost.Value : (signedCost == 0f ? 0f : (float?)null);
                 }
                 m.QualityAmount = m.QualityId == null ? null : ReadNumber("q" + i, MiaText.Get("validate.quality_amount"));
                 if (m.IgnoredId == null || (selected != null && m.IgnoredId == selected.ResultId))

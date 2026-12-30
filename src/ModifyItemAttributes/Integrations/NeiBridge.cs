@@ -158,7 +158,17 @@ internal static class NeiBridge
     {
         if (rule == null) return existingDetails;
         string result = existingDetails ?? string.Empty;
-        if (rule.CostPercent is > 0f)
+        if (rule.DeltaPercent is > 0f)
+        {
+            string replacement = MiaText.Get("nei.by_durability", chinese);
+            if (result.StartsWith("工具／不消耗", StringComparison.Ordinal))
+                result = replacement + result.Substring("工具／不消耗".Length);
+            else if (result.StartsWith("Tool / not consumed", StringComparison.Ordinal))
+                result = replacement + result.Substring("Tool / not consumed".Length);
+            string gainLine = MiaText.Get("nei.durability_gain", chinese, rule.DeltaPercent.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            result = string.IsNullOrEmpty(result) ? gainLine : result + "\n" + gainLine;
+        }
+        else if (rule.CostPercent is > 0f)
         {
             string replacement = MiaText.Get("nei.by_durability", chinese);
             if (result.StartsWith("工具／不消耗", StringComparison.Ordinal))

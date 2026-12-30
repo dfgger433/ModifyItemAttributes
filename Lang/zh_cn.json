@@ -55,7 +55,7 @@
   "recipe.flag.special_known": "特殊已知",
   "recipe.flag.keep_liquid": "保留产物内液体",
   "recipe.add_material": "+  添加材料",
-  "recipe.durability_hint": "耐久填 +/- 百分比，未填符号默认 +。产出支持 +20/-20；材料填 -20 扣耐久，0 仅检查，留空沿用旧规则。",
+  "recipe.durability_hint": "耐久填 +/- 百分比，未填符号默认 +。产出与材料均支持 +20 增加、-20 扣除、0 仅检查，留空沿用旧规则。",
   "recipe.action.restore": "恢复这条配方",
   "recipe.action.cancel_add": "取消新增",
   "recipe.action.revert": "撤销编辑",
@@ -150,5 +150,6 @@
   "validate.liquid_capacity": "液体容量",
   "nei.by_durability": "按耐久消耗",
   "nei.durability_cost": "消耗耐久：{0}% 最大耐久",
+  "nei.durability_gain": "增加耐久：+{0}% 最大耐久",
   "nei.durability_check_only": "不消耗耐久（仅检查最低耐久）"
 }

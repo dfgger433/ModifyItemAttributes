@@ -55,7 +55,7 @@
   "recipe.flag.special_known": "Known",
   "recipe.flag.keep_liquid": "Keep Output Liquid",
   "recipe.add_material": "+ Add Input",
-  "recipe.durability_hint": "Use +/- durability % (no sign = +). Output allows +20/-20; input -20 reduces durability, 0 checks only, blank = vanilla.",
+  "recipe.durability_hint": "Use +/- durability % (no sign = +). Both output and input support +20, -20, 0 (check only), or blank (vanilla).",
   "recipe.action.restore": "Restore Recipe",
   "recipe.action.cancel_add": "Cancel",
   "recipe.action.revert": "Revert",
@@ -150,5 +150,6 @@
   "validate.liquid_capacity": "Liquid Capacity",
   "nei.by_durability": "Consumes durability",
   "nei.durability_cost": "Durability cost: {0}% max durability",
+  "nei.durability_gain": "Durability gain: +{0}% max durability",
   "nei.durability_check_only": "No durability consumed (check only)"
 }

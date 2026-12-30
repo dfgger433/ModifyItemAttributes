@@ -18,6 +18,7 @@ internal sealed class MaterialRow
     public bool IsLiquid, DestroyItem, NoMaxCondition;
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public float? DurabilityRequiredPercent;
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public float? DurabilityCostPercent;
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public float? DurabilityDeltaPercent;
 
     internal static MaterialRow Capture(RecipeItem item) => new()
     {
@@ -27,7 +28,9 @@ internal sealed class MaterialRow
         MinimumCondition = CraftRules.For(item)?.LegacyMinimum ?? item.minimumCondition, IsLiquid = item.isLiquid,
         DestroyItem = CraftRules.For(item)?.LegacyDestroy ?? item.destroyItem, NoMaxCondition = item.noMaxCondition,
         DurabilityRequiredPercent = CraftRules.For(item)?.RequiredPercent,
-        DurabilityCostPercent = CraftRules.For(item)?.CostPercent,
+        DurabilityCostPercent = CraftRules.For(item)?.DeltaPercent is < 0f ? -CraftRules.For(item).DeltaPercent.Value
+            : CraftRules.For(item)?.DeltaPercent == 0f ? 0f : (float?)null,
+        DurabilityDeltaPercent = CraftRules.For(item)?.DeltaPercent,
         IgnoredId = string.IsNullOrEmpty(item.ignoredId) ? null : item.ignoredId
     };
 

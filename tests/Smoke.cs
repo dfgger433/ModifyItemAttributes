@@ -632,6 +632,29 @@ internal static class Smoke
         var blankAdded = catalog.AddBlank(blankDraft);
         Expect(blankAdded.Custom && blankAdded.ResultId == "bag" && Math.Abs(blankAdded.Target.result.resultCondition - 0.8f) < 1e-6f,
             "AddBlank saves valid blank recipe to target item file with output durability delta");
+
+        // Material durability increase (+20% repairs/increases, clamped to 1.0, check-only threshold respected).
+        var repairRow = new MaterialRow { ItemId = "tool", DurabilityDeltaPercent = 20f };
+        var repairItem = repairRow.Build(0, (_, _) => true, _ => true);
+        tool.condition = 0.5f;
+        var repairRecipe = new Recipe { result = new RecipeResult { id = "bag" }, items = new List<RecipeItem> { repairItem } };
+        Expect(CraftRules.CanSpend(repairRecipe, new List<Item> { tool }) && !CraftRules.UseOriginal(repairItem, tool) && Math.Abs(tool.condition - 0.7f) < 1e-6f,
+            "material +20% durability delta increases 50% to 70%");
+        tool.condition = 0.9f;
+        Expect(!CraftRules.UseOriginal(repairItem, tool) && tool.condition == 1f,
+            "material +20% durability delta clamps to 100%");
+        var repairWithMin = new MaterialRow { ItemId = "tool", DurabilityRequiredPercent = 40f, DurabilityDeltaPercent = 20f }.Build(0, (_, _) => true, _ => true);
+        var repairMinRecipe = new Recipe { result = new RecipeResult { id = "bag" }, items = new List<RecipeItem> { repairWithMin } };
+        tool.condition = 0.3f;
+        Expect(!CraftRules.CanSpend(repairMinRecipe, new List<Item> { tool }), "material +20% with 40% minimum rejects 30%");
+        tool.condition = 0.4f;
+        Expect(CraftRules.CanSpend(repairMinRecipe, new List<Item> { tool }) && !CraftRules.UseOriginal(repairWithMin, tool) && Math.Abs(tool.condition - 0.6f) < 1e-6f,
+            "material +20% with 40% minimum succeeds at 40% and leaves 60%");
+        var gainSpec = NeiSlotBadgeSpec.Create(CraftRules.For(repairItem), "≥0%", 0f);
+        Expect(gainSpec.HasValue && gainSpec.Value.PrimaryText == "+20%" && !gainSpec.Value.IsDurabilityCost && gainSpec.Value.SuppressToolCorner,
+            "NEI badge shows +20% for material durability increase");
+        Expect(NeiBridge.DescribeDurabilityTooltip("工具／不消耗", CraftRules.For(repairItem), true).Contains("+20%"),
+            "NEI tooltip shows durability gain for positive material delta");
         RecipeOrder.Clear();
     }
 
