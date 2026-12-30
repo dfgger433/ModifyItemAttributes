@@ -282,10 +282,11 @@ internal static class Smoke
         NeiBridge.Invalidate();
 
         string gameDir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..", "..", ".."));
-        string neiDll = Path.Combine(gameDir, "BepInEx", "plugins", "NotEnoughItems", "NotEnoughItems.dll");
+        string neiDll = Environment.GetEnvironmentVariable("MIA_TEST_NEI_DLL") ??
+            Path.Combine(gameDir, "BepInEx", "plugins", "NotEnoughItems", "NotEnoughItems.dll");
         if (!File.Exists(neiDll)) throw new FileNotFoundException("Expected installed NEI assembly for compatibility check", neiDll);
         var neiAssembly = System.Reflection.Assembly.LoadFrom(neiDll);
-        Expect(neiAssembly != null, "loaded installed NotEnoughItems.dll dynamically");
+        Expect(neiAssembly != null, "loaded NotEnoughItems.dll dynamically: " + neiAssembly.GetName().Version);
 
         var errors = new List<string>();
         var tree = new ConfigTree(root, errors.Add);
@@ -347,12 +348,28 @@ internal static class Smoke
             Expect(Producing("item:inert").Length == 0, "placeholder JSON item has zero recipes in NEI");
             Expect(Producing("item:bag").Length == 1 && Using("item:rope").Length == 1, "NEI indexes initial native recipe");
 
+            var fromNative = HarmonyLib.AccessTools.Method(neiAssembly.GetType("NotEnoughItems.Recipe"), "FromNative");
+            NeiBridge.RecipeDisplay Convert(Recipe source) => NeiBridge.DisplayFor(fromNative.Invoke(null, new object[] { source, 0, null }));
+            var liquid = new Recipe { result = new RecipeResult { id = "bag", amount = 2, resultCondition = 125, isLiquid = true } };
+            CraftRules.Rename(liquid, "装瓶");
+            var liquidInfo = Convert(liquid);
+            Expect(liquidInfo.Id == "liquid:bag" && liquidInfo.Badge == null && liquidInfo.Details(false) == "装瓶\nOutput per craft: 125 mL",
+                "liquids retain NEI millilitres rather than a delivery count or durability label");
+            var zero = new Recipe { result = new RecipeResult { id = "bag", amount = 1, resultCondition = .5f } };
+            CraftRules.SetResultRule(zero, .5f, 0);
+            Expect(Convert(zero).Badge == "±0%" && Convert(zero).Details(true).Contains("50% → 50%"),
+                "an explicit zero adjustment differs from an unconfigured recipe");
+
             var nativeEntry = catalog.Entries.Single();
             var secondDraft = catalog.NewDraft(nativeEntry);
             secondDraft.RecipeName = "纤维编包";
+            secondDraft.Amount = 3;
+            secondDraft.ResultCondition = .9f;
+            secondDraft.ResultDurabilityDeltaPercent = 20;
             secondDraft.Ingredients[0].ItemId = "fiber";
             secondDraft.Ingredients[0].DurabilityRequiredPercent = 60;
             secondDraft.Ingredients[0].DurabilityCostPercent = 20;
+            secondDraft.Ingredients.Add(new MaterialRow { ItemId = "tool", DurabilityDeltaPercent = 12.5f });
             var second = catalog.Add(nativeEntry, secondDraft);
             int revBefore = (int)revProp.GetValue(shared);
             NeiBridge.Invalidate();
@@ -369,14 +386,30 @@ internal static class Smoke
             var nativeInputs = ((System.Collections.IEnumerable)nativeNei.GetType().GetProperty("Inputs").GetValue(nativeNei)).Cast<object>().ToArray();
             Expect(NeiBridge.HandlesIngredient(inputs[0]) && !NeiBridge.HandlesIngredient(nativeInputs[0]),
                 "NeiBridge targets only this mod's durability-managed ingredients, leaving native ingredients untouched");
+            var display = NeiBridge.DisplayFor(addedNei);
+            Expect(NeiBridge.DisplayFor(nativeNei) == null && display.Id == "item:bag" && display.Badge == "+20%" &&
+                display.Details(true) == "纤维编包\n每次产出：×3\n产出耐久：+20%（90% → 100%）" &&
+                display.Details(false).Contains("Output durability: +20% (90% → 100%)"),
+                "output badge uses configured delta even when capped; same-product native variant stays untouched");
+            OrderDisplayTest(root, neiAssembly, shared, addedNei);
 
             var edit = nativeEntry.Snapshot();
+            edit.Amount = 4;
+            catalog.Save(nativeEntry, edit);
+            NeiBridge.Invalidate();
+            var amountOnly = NeiBridge.DisplayFor(Using("item:rope").Single());
+            Expect(amountOnly?.Badge == null && amountOnly?.Details(false) == "Output per craft: ×4",
+                "quantity-only edit shows the per-craft amount without inventing a durability change");
+            catalog.Save(nativeEntry, nativeEntry.Original);
+            NeiBridge.Invalidate();
+            Expect(NeiBridge.DisplayFor(Using("item:rope").Single()) == null,
+                "restoring original output removes this mod's extra display");
             edit.RecipeName = "旧绳改包";
             edit.Ingredients[0].ItemId = "tool";
             catalog.Save(nativeEntry, edit);
             NeiBridge.Invalidate();
-            Expect(Using("item:rope").Length == 0 && Using("item:tool").Length == 1 &&
-                Producing("item:bag").Any(r => PropStr(r, "Name").Contains("旧绳改包")),
+            Expect(Using("item:rope").Length == 0 && Using("item:tool").Length == 2 &&
+                Using("item:tool").Any(r => PropStr(r, "Name").Contains("旧绳改包")),
                 "in-place recipe edit updates NEI ingredient index and recipe name without count change");
 
             catalog.SetDeleted(second, true);
@@ -391,11 +424,15 @@ internal static class Smoke
 
             var disk = JObject.Parse(File.ReadAllText(nativeEntry.Path));
             disk[second.Key]["recipeName"] = "热重载做法";
+            disk[second.Key]["resultDurabilityDeltaPercent"] = -25.5;
             File.WriteAllText(nativeEntry.Path, disk.ToString());
             catalog.Refresh(nativeEntry.Path);
             NeiBridge.Invalidate();
             Expect(Producing("item:bag").Any(r => PropStr(r, "Name").Contains("热重载做法")),
                 "hot reload updates NEI display name after invalidation");
+            var reloaded = NeiBridge.DisplayFor(Using("item:fiber").Single());
+            Expect(reloaded.Badge == "-25.5%" && reloaded.Details(true).Contains("90% → 64.5%") && display.Badge == "+20%",
+                "negative delta and effective durability refresh without mutating old NEI snapshots");
 
             var inertSlot = catalog.Display.Single(e => e.ResultId == "inert");
             var inertDraft = catalog.NewDraft(inertSlot);
@@ -414,6 +451,77 @@ internal static class Smoke
 
     private static void ApplyNameForNeiTest(Recipe __instance, ref string __result) =>
         __result = CraftRules.DisplayName(__instance, __result);
+
+    private static void OrderDisplayTest(string root, System.Reflection.Assembly nei, object catalog, object recipe)
+    {
+        Type T(string name) => nei.GetType("NotEnoughItems." + name, true);
+        object Field(object instance, string name) => HarmonyLib.AccessTools.Field(instance.GetType(), name).GetValue(instance);
+        void Set(object instance, string name, object value) => HarmonyLib.AccessTools.Field(instance.GetType(), name).SetValue(instance, value);
+        object Call(object obj, string name, params object[] args) => HarmonyLib.AccessTools.Method(obj.GetType(), name).Invoke(obj, args);
+        object Bridge(string name, params object[] args) => HarmonyLib.AccessTools.Method(typeof(NeiBridge), name).Invoke(null, args);
+        var window = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(T("NeiWindow"));
+        var drawHooks = new[] { "DrawStorageCell", "DrawPatternStrip", "DrawRecipeDiagram", "DrawOrderAmount", "DrawOrderPlanPage",
+            "ItemSlot", "ItemHover", "Tip", "PreparePlanPreview" };
+        Expect(drawHooks.All(name => HarmonyLib.Harmony.GetPatchInfo(HarmonyLib.AccessTools.Method(T("NeiWindow"), name))?
+            .Owners.Contains("smoke.nei.compat") == true), "all NEI order and output drawing hooks installed");
+        var plugin = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(T("Plugin"));
+        var config = new BepInEx.Configuration.ConfigFile(Path.Combine(root, "nei-test.cfg"), false);
+        Set(plugin, "_language", config.Bind("NEI", "Language", "zh-CN"));
+        Set(window, "_plugin", plugin);
+        Set(window, "_catalog", catalog);
+        var library = HarmonyLib.AccessTools.Constructor(T("RecipePatternLibrary"), new[] { typeof(string) })
+            .Invoke(new object[] { Path.Combine(root, "test-patterns") });
+        Expect((bool)Call(library, "TrySave", recipe, "item:bag", null) &&
+            ReferenceEquals(Call(library, "Resolve", "item:bag", catalog), recipe),
+            "NEI encoded pattern resolves the selected recipe, not another recipe for the same item");
+        var conditions = (Array)Call(window, "OrderConditions", recipe);
+        string summary = (string)Call(window, "OrderConditionDetails", conditions);
+        Expect(conditions.Length == 2 && summary.Contains("≥60%") && summary.Contains("-20%") && summary.Contains("+12.5%"),
+            "order pattern conditions include both minimum and cost, and a gain with no minimum");
+
+        var row = Activator.CreateInstance(T("OrderPatternRow"), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance,
+            null, new object[] { Call(library, "Find", "item:bag"), 17d, catalog, null }, null);
+        object[] storage = { row, null };
+        Bridge("BeginStorage", storage);
+        object[] info = { "随身库存：17\n纤维编包 · 背包\n" + summary };
+        Bridge("StorageHover", info);
+        Call(window, "Tip", "背包", "管理样板");
+        Bridge("EndStorage", storage[1]);
+        Expect(((string)info[0]).StartsWith("随身库存：17") && ((string)info[0]).Contains("×3") &&
+            ((string)info[0]).Contains("+20%") && ((string)info[0]).Split("纤维编包").Length == 2,
+            "pattern hover keeps stock and existing custom name separate from yield and output delta");
+        Expect(((string)Field(window, "_tipBody")).Contains("+20%"), "management tooltip uses the same signed output adjustment");
+        Call(window, "Tip", "背包", "不相关");
+        Expect((string)Field(window, "_tipBody") == "不相关", "leaving the cell clears its management tooltip context");
+        object[] order = { library, "item:bag", catalog, null };
+        Bridge("BeginOrder", order);
+        object[] slot = { "item:bag", true, false, null, "existing", null };
+        Bridge("OutputSlot", slot);
+        Expect((string)slot[5] == "+20%" && ((string)slot[4]).Contains("existing\n纤维编包") && ((string)slot[4]).Contains("×3"),
+            "order target slot gets signed badge and keeps the original tooltip");
+        object[] input = { "item:bag", true, false, conditions.GetValue(0), "input", null };
+        Bridge("OutputSlot", input);
+        Bridge("EndSlots", order[3]);
+        object[] unrelated = { "item:bag", true, false, null, null, null };
+        Bridge("OutputSlot", unrelated);
+        Expect(input[5] == null && (string)input[4] == "input" && unrelated[4] == null && unrelated[5] == null,
+            "input slots and subsequent unrelated slots cannot inherit output details");
+
+        var planner = T("PatternOrderPlanner").GetMethods(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+            .Single(m => m.Name == "Plan" && m.GetParameters().Length == 5);
+        var plan = planner.Invoke(null, new object[] { catalog, library, "item:bag", 5, null });
+        var state = Activator.CreateInstance(T("NeiWindow+PlanPreviewState"), true);
+        Call(window, "PreparePlanPreview", state, plan, null);
+        foreach (string view in new[] { "Materials", "Nodes" })
+        {
+            var cards = ((Array)Field(state, view)).Cast<object>().ToArray();
+            var product = cards.Single(c => (string)Field(c, "Condition") == "+20%");
+            Expect(((string)Field(product, "Note")).Contains("纤维编包") && ((string)Field(product, "Note")).Contains("×3") &&
+                cards.Any(c => ((string)Field(c, "Condition"))?.Contains("-20%") == true) &&
+                cards.Any(c => (string)Field(c, "Condition") == "+12.5%"),
+                $"real NEI order preview {view} shows per-craft yield, output delta and input changes");
+        }
+    }
 
     private static void EnglishFolders(string root)
     {

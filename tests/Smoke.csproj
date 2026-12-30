@@ -15,7 +15,7 @@
     <Compile Include="$(SrcDir)Localization\MiaText.cs" />
     <Compile Include="$(SrcDir)UI\Styling\WorkbenchAssets.cs;$(SrcDir)UI\Styling\NeiSlotLayout.cs" />
     <Compile Include="$(SrcDir)UI\RecipeBrowser.cs" />
-    <Compile Include="$(SrcDir)Integrations\ModSettings.cs;$(SrcDir)Integrations\TogetherSync.cs;$(SrcDir)Integrations\NeiBridge.cs" />
+    <Compile Include="$(SrcDir)Integrations\ModSettings.cs;$(SrcDir)Integrations\TogetherSync.cs;$(SrcDir)Integrations\NeiBridge*.cs" />
     <EmbeddedResource Include="..\Lang\en_us.json" LogicalName="Lang/en_us.json" />
     <EmbeddedResource Include="..\Lang\zh_cn.json" LogicalName="Lang/zh_cn.json" />
     <PackageReference Include="Lib.Harmony" Version="2.4.2" />

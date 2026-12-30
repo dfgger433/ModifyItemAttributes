@@ -8,7 +8,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 // Optional NotEnoughItems compatibility via reflection so the mod works cleanly without NEI.
-internal static class NeiBridge
+internal static partial class NeiBridge
 {
     internal const string Guid = "casualtiesunknown.notenoughitems";
     private static readonly ConditionalWeakTable<object, CraftRules> IngredientRules = new();
@@ -54,7 +54,7 @@ internal static class NeiBridge
                 recipeInputs = AccessTools.Property(recipeType, "Inputs");
                 harmony.Patch(fromNative,
                     prefix: new HarmonyMethod(typeof(NeiBridge), nameof(SkipDeletedNative)) { priority = Priority.First },
-                    postfix: new HarmonyMethod(typeof(NeiBridge), nameof(AttachIngredientRules)));
+                    postfix: new HarmonyMethod(typeof(NeiBridge), nameof(AttachRecipeRules)));
             }
 
             var ingredientType = AccessTools.TypeByName("NotEnoughItems.RecipeIngredient");
@@ -80,6 +80,11 @@ internal static class NeiBridge
                 harmony.Patch(conditionDetails, postfix: new HarmonyMethod(typeof(NeiBridge), nameof(FormatConditionDetails)));
 
             Installed = true;
+            if (windowType != null && recipeInputs != null)
+            {
+                try { InstallOrderDisplay(harmony, windowType, warn); }
+                catch (Exception ex) { warn("NEI 下单显示适配未完全启用：" + ex.Message); }
+            }
         }
         catch (Exception ex)
         {
@@ -106,6 +111,7 @@ internal static class NeiBridge
     {
         Installed = false;
         isDeleted = null;
+        ResetOrderDisplay();
         sharedCatalog = null;
         recipeInputs = null;
         ingredientMinCondition = null;
@@ -125,9 +131,13 @@ internal static class NeiBridge
         return false;
     }
 
-    private static void AttachIngredientRules(Recipe __0, object __result)
+    private static void AttachRecipeRules(Recipe __0, object __result)
     {
-        if (__0?.items == null || __result == null || recipeInputs == null) return;
+        if (__0?.result == null || __result == null || recipeInputs == null) return;
+        if (CraftRules.IsEditedOutput(__0.result) || CraftRules.ResultRule(__0) != null || CraftRules.Name(__0) != null ||
+            __0.items?.Exists(item => CraftRules.For(item) != null) == true)
+            AttachOutput(__0, __result);
+        if (__0.items == null) return;
         if (recipeInputs.GetValue(__result) is not IEnumerable inputs) return;
         var it = inputs.GetEnumerator();
         try
@@ -158,25 +168,18 @@ internal static class NeiBridge
     {
         if (rule == null) return existingDetails;
         string result = existingDetails ?? string.Empty;
-        if (rule.DeltaPercent is > 0f)
+        if (rule.DeltaPercent is > 0f or < 0f)
         {
-            string replacement = MiaText.Get("nei.by_durability", chinese);
-            if (result.StartsWith("工具／不消耗", StringComparison.Ordinal))
-                result = replacement + result.Substring("工具／不消耗".Length);
-            else if (result.StartsWith("Tool / not consumed", StringComparison.Ordinal))
-                result = replacement + result.Substring("Tool / not consumed".Length);
-            string gainLine = MiaText.Get("nei.durability_gain", chinese, rule.DeltaPercent.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
-            result = string.IsNullOrEmpty(result) ? gainLine : result + "\n" + gainLine;
-        }
-        else if (rule.CostPercent is > 0f)
-        {
-            string replacement = MiaText.Get("nei.by_durability", chinese);
-            if (result.StartsWith("工具／不消耗", StringComparison.Ordinal))
-                result = replacement + result.Substring("工具／不消耗".Length);
-            else if (result.StartsWith("Tool / not consumed", StringComparison.Ordinal))
-                result = replacement + result.Substring("Tool / not consumed".Length);
-            string costLine = MiaText.Get("nei.durability_cost", chinese, rule.CostPercent.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
-            result = string.IsNullOrEmpty(result) ? costLine : result + "\n" + costLine;
+            bool gain = rule.DeltaPercent.Value > 0;
+            foreach (string label in ToolLabels)
+                if (result.StartsWith(label, StringComparison.Ordinal))
+                {
+                    result = MiaText.Get(gain ? "nei.by_repair" : "nei.by_durability", chinese) + result.Substring(label.Length);
+                    break;
+                }
+            string change = MiaText.Get(gain ? "nei.durability_gain" : "nei.durability_cost", chinese,
+                Math.Abs(rule.DeltaPercent.Value).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+            result = string.IsNullOrEmpty(result) ? change : result + "\n" + change;
         }
         else if (rule.CostPercent == 0f)
         {
@@ -186,10 +189,12 @@ internal static class NeiBridge
         return result;
     }
 
+    private static readonly string[] ToolLabels = { "工具／不消耗", "Tool / not consumed", "工具 · 不消耗", "Tool · retained" };
+
     private static void FormatConditionDetails(object __1, ref string __result)
     {
         if (__1 == null || !IngredientRules.TryGetValue(__1, out var rule)) return;
-        __result = DescribeDurabilityTooltip(__result, rule, MiaText.IsChinese);
+        __result = DescribeDurabilityTooltip(__result, rule, NeiChinese);
     }
 
     private static bool DrawReadableSlotLabels(Rect __0, object __1, object __2, object __3, string __4, string __5, bool __6)

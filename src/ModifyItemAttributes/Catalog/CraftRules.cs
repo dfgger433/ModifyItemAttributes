@@ -13,6 +13,7 @@ internal sealed class CraftRules
     private static readonly ConditionalWeakTable<RecipeItem, CraftRules> Rules = new();
     private static readonly ConditionalWeakTable<Recipe, string> Names = new();
     private static readonly ConditionalWeakTable<Recipe, ResultDurabilityRule> ResultRules = new();
+    private static readonly ConditionalWeakTable<RecipeResult, object> EditedOutputs = new();
     private static readonly ConditionalWeakTable<List<Item>, Budget> Matching = new();
     [ThreadStatic] private static bool findingAlternative;
 
@@ -54,6 +55,11 @@ internal sealed class CraftRules
 
     internal static ResultDurabilityRule ResultRule(Recipe recipe) =>
         recipe != null && ResultRules.TryGetValue(recipe, out var rule) ? rule : null;
+
+    // Mark only results created by our own edits. A later replacement by a
+    // different mod, or restoring the original output, drops the association.
+    internal static void MarkOutput(RecipeResult result) => EditedOutputs.Add(result, new object());
+    internal static bool IsEditedOutput(RecipeResult result) => EditedOutputs.TryGetValue(result, out _);
 
     internal static void SetResultRule(Recipe recipe, float baseCondition, float? deltaPercent)
     {

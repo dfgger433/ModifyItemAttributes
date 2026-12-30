@@ -97,7 +97,8 @@ internal sealed class RecipeRow
         return ResultId + ":" + BitConverter.ToString(bytes, 0, 12).Replace("-", "").ToLowerInvariant();
     }
 
-    internal Action Prepare(Recipe target, Func<string, bool, bool> exists, Func<string, bool> qualityExists)
+    internal Action Prepare(Recipe target, Func<string, bool, bool> exists, Func<string, bool> qualityExists,
+        RecipeRow original = null)
     {
         Check.Require(!string.IsNullOrWhiteSpace(ResultId) && exists(ResultId, IsLiquid), "找不到产物：" + ResultId);
         Check.Require(RecipeName == null || (RecipeName.Length <= 80 && RecipeName.IndexOfAny(new[] { '<', '>', '\r', '\n', '\0' }) < 0),
@@ -125,6 +126,9 @@ internal sealed class RecipeRow
         float effectiveCondition = !IsLiquid && delta.HasValue ? CraftRules.ApplyDelta(baseCondition, delta.Value) : baseCondition;
         var result = new RecipeResult { id = ResultId, amount = Amount, resultCondition = effectiveCondition,
             isLiquid = IsLiquid, dontDrainResultLiquid = DontDrainResultLiquid };
+        if (original == null || original.Amount != Amount || original.ResultId != ResultId ||
+            original.IsLiquid != IsLiquid || original.ResultCondition != ResultCondition)
+            CraftRules.MarkOutput(result);
         return () =>
         {
             // Keep reference-based unlock checks, discovery state and save indices intact.
@@ -294,7 +298,7 @@ internal sealed class RecipeCatalog
                 Check.Require(Recipes.recipes.Contains(entry.Target), "配方表正在变更");
             }
             next.Add(entry);
-            operations.Add(value.Prepare(entry.Target, Exists, qualities.Contains));
+            operations.Add(value.Prepare(entry.Target, Exists, qualities.Contains, entry.Custom ? null : entry.Original));
             operations.Add(() => entry.Disabled = value.Disabled);
         }
         return () =>
@@ -414,7 +418,7 @@ internal sealed class RecipeCatalog
             var baseline = hot ? entry.Snapshot() : entry.Original;
             if (JsonConvert.SerializeObject(row) != JsonConvert.SerializeObject(baseline))
             {
-                pending.Add(row.Prepare(entry.Target, Exists, qualities.Contains));
+                pending.Add(row.Prepare(entry.Target, Exists, qualities.Contains, entry.Custom ? null : entry.Original));
                 pending.Add(() => entry.Disabled = row.Disabled);
             }
         }

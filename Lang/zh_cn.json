@@ -149,6 +149,9 @@
   "validate.encumbrance_reduction": "负重减免",
   "validate.liquid_capacity": "液体容量",
   "nei.by_durability": "按耐久消耗",
+  "nei.by_repair": "恢复耐久",
+  "nei.yield": "每次产出：{0}",
+  "nei.output_delta": "产出耐久：{0}（{1} → {2}）",
   "nei.durability_cost": "消耗耐久：{0}% 最大耐久",
   "nei.durability_gain": "增加耐久：+{0}% 最大耐久",
   "nei.durability_check_only": "不消耗耐久（仅检查最低耐久）"

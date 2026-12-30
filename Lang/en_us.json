@@ -149,6 +149,9 @@
   "validate.encumbrance_reduction": "Weight Reduction",
   "validate.liquid_capacity": "Liquid Capacity",
   "nei.by_durability": "Consumes durability",
+  "nei.by_repair": "Restores durability",
+  "nei.yield": "Output per craft: {0}",
+  "nei.output_delta": "Output durability: {0} ({1} → {2})",
   "nei.durability_cost": "Durability cost: {0}% max durability",
   "nei.durability_gain": "Durability gain: +{0}% max durability",
   "nei.durability_check_only": "No durability consumed (check only)"
