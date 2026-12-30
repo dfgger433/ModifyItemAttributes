@@ -434,18 +434,19 @@ internal sealed partial class RecipeEditor : IDisposable
         if (nameFirst)
         {
             Label(335, 184, 79, MiaText.Get((creating && !blankCreating) || selected?.Custom == true ? "recipe.field.product" : "recipe.field.result_id"), Blue);
-            if ((creating && !blankCreating) || selected?.Custom == true) Label(414, 184, 492, selected.Title, Ink);
-            else DrawResultId(414, 184, 492);
+            float productWidth = draft.IsLiquid ? 492 : 244;
+            if ((creating && !blankCreating) || selected?.Custom == true) Label(414, 184, productWidth, selected.Title, Ink);
+            else DrawResultId(414, 184, productWidth);
         }
         else
         {
             Label(335, 184, 79, MiaText.Get("recipe.field.name"), Lilac);
-            draft.RecipeName = Field(414, 184, 244, draft.RecipeName);
-            if (!draft.IsLiquid)
-            {
-                Label(668, 184, 132, MiaText.Get("recipe.field.result_durability_delta"), Blue, caption);
-                OptionalSigned(802, 184, 104, "resdelta", draft.ResultDurabilityDeltaPercent);
-            }
+            draft.RecipeName = Field(414, 184, draft.IsLiquid ? 492 : 244, draft.RecipeName);
+        }
+        if (!draft.IsLiquid)
+        {
+            Label(668, 184, 132, MiaText.Get("recipe.field.result_durability_delta"), Blue, caption);
+            OptionalSigned(802, 184, 104, "resdelta", draft.ResultDurabilityDeltaPercent);
         }
         if (Button(918, 184, 142, MiaText.Get("recipe.add_material"), Blue))
         {
@@ -582,7 +583,7 @@ internal sealed partial class RecipeEditor : IDisposable
             draft.Amount = ReadInt("count", MiaText.Get("validate.amount"));
             draft.Intelligence = ReadInt("int", MiaText.Get("validate.intelligence"));
             draft.ResultCondition = ReadNumber("condition", MiaText.Get("validate.result_condition"));
-            draft.ResultDurabilityDeltaPercent = draft.IsLiquid || nameFirst ? draft.ResultDurabilityDeltaPercent : ReadSigned("resdelta", MiaText.Get("validate.result_durability_delta"));
+            draft.ResultDurabilityDeltaPercent = draft.IsLiquid ? draft.ResultDurabilityDeltaPercent : ReadSigned("resdelta", MiaText.Get("validate.result_durability_delta"));
             for (int i = 0; i < draft.Ingredients.Count; i++)
             {
                 var m = draft.Ingredients[i];
