@@ -12,12 +12,10 @@ internal static class NeiBridge
 {
     internal const string Guid = "casualtiesunknown.notenoughitems";
     private static readonly ConditionalWeakTable<object, CraftRules> IngredientRules = new();
-    private static readonly Color32 PillBackdrop = new(16, 22, 32, 232);
-    private static readonly Color32 PillBorder = new(82, 108, 136, 235);
-    private static readonly Color32 CostBorder = new(220, 160, 86, 240);
     private static readonly Color32 ConditionInk = new(244, 247, 250, 255);
     private static readonly Color32 CostInk = new(255, 214, 146, 255);
     private static readonly Color32 CornerInk = new(184, 220, 255, 255);
+    private static readonly Color32 ShadowInk = new(20, 20, 32, 235);
     private static Func<Recipe, bool> isDeleted;
     private static PropertyInfo sharedCatalog, recipeInputs, ingredientMinCondition, quantityLiquid;
     private static MethodInfo invalidateCatalog, inputCaption, slotAmountMethod;
@@ -26,6 +24,7 @@ internal static class NeiBridge
     private static readonly GUIContent MeasureContent = new();
 
     internal static bool Installed { get; private set; }
+    internal static bool HandlesIngredient(object ingredient) => ingredient != null && IngredientRules.TryGetValue(ingredient, out _);
 
     internal static void Install(Harmony harmony, Func<Recipe, bool> deletedCheck, Action<string> warn)
     {
@@ -188,7 +187,8 @@ internal static class NeiBridge
     {
         if (__1 == null || Event.current == null || Event.current.type != EventType.Repaint || __0.width <= 0f || __0.height <= 0f)
             return true;
-        IngredientRules.TryGetValue(__1, out var rule);
+        // Only customize ingredients managed by this mod; leave native and other mods' NEI slots untouched.
+        if (!IngredientRules.TryGetValue(__1, out var rule)) return true;
         string nativeCaption = null;
         try { nativeCaption = inputCaption?.Invoke(null, new[] { __1 }) as string; } catch { }
         float minCondition = 0f;
@@ -209,12 +209,11 @@ internal static class NeiBridge
 
         var regions = new NeiSlotRegions(__0, hasAmount, amountIsLiquid, hasCorner, hasToggle, __6, hasAlert);
         if (hasToggle)
-            DrawPillBadge(regions.TopToggle, __5, __5, ConditionInk, PillBorder, alignRight: false);
-        DrawPillBadge(regions.TopCondition, spec.Value.PrimaryText, spec.Value.CompactText,
-            spec.Value.IsDurabilityCost ? CostInk : ConditionInk,
-            spec.Value.IsDurabilityCost ? CostBorder : PillBorder, alignRight: true);
+            DrawTextBadge(regions.TopToggle, __5, __5, ConditionInk, alignRight: false);
+        DrawTextBadge(regions.TopCondition, spec.Value.PrimaryText, spec.Value.CompactText,
+            spec.Value.IsDurabilityCost ? CostInk : ConditionInk, alignRight: true);
         if (hasCorner && regions.BottomCorner.width > 1f)
-            DrawPillBadge(regions.BottomCorner, corner, corner, CornerInk, PillBorder, alignRight: false);
+            DrawTextBadge(regions.BottomCorner, corner, corner, CornerInk, alignRight: false);
         if (hasAmount && slotAmountMethod != null)
         {
             try { slotAmountMethod.Invoke(null, new[] { (object)regions.AmountSlot, __2 }); } catch { }
@@ -243,17 +242,17 @@ internal static class NeiBridge
         }
     }
 
-    private static void DrawPillBadge(Rect region, string primary, string compact, Color ink, Color border, bool alignRight)
+    private static void DrawTextBadge(Rect region, string primary, string compact, Color ink, bool alignRight)
     {
         if (region.width <= 2f || region.height <= 2f || string.IsNullOrEmpty(primary)) return;
         EnsureBadgeStyles();
         if (TryFitText(region, primary, out int size, out Vector2 measured))
         {
-            PaintPill(region, primary, size, measured, ink, border, alignRight);
+            PaintText(region, primary, size, measured, ink, alignRight);
             return;
         }
         if (!string.IsNullOrEmpty(compact) && compact != primary && TryFitText(region, compact, out size, out measured))
-            PaintPill(region, compact, size, measured, ink, border, alignRight);
+            PaintText(region, compact, size, measured, ink, alignRight);
     }
 
     private static bool TryFitText(Rect region, string text, out int chosenSize, out Vector2 chosenMeasure)
@@ -277,26 +276,16 @@ internal static class NeiBridge
         return false;
     }
 
-    private static void PaintPill(Rect region, string text, int size, Vector2 measured, Color ink, Color border, bool alignRight)
+    private static void PaintText(Rect region, string text, int size, Vector2 measured, Color ink, bool alignRight)
     {
-        var pill = NeiSlotRegions.FitPill(region, measured, alignRight, padX: 1.5f, padY: 0.5f);
-        if (pill.width <= 1f || pill.height <= 1f) return;
-        var old = GUI.color;
-        try
-        {
-            GUI.color = border;
-            GUI.DrawTexture(pill, Texture2D.whiteTexture);
-            if (pill.width > 2f && pill.height > 2f)
-            {
-                GUI.color = PillBackdrop;
-                GUI.DrawTexture(new Rect(pill.x + 1f, pill.y + 1f, pill.width - 2f, pill.height - 2f), Texture2D.whiteTexture);
-            }
-            GUI.color = Color.white;
-            var style = badgeStyles[size];
-            style.normal.textColor = ink;
-            MeasureContent.text = text;
-            style.Draw(pill, MeasureContent, false, false, false, false);
-        }
-        finally { GUI.color = old; }
+        var bounds = NeiSlotRegions.FitPill(region, measured, alignRight, padX: 0f, padY: 0f);
+        if (bounds.width <= 1f || bounds.height <= 1f) return;
+        var style = badgeStyles[size];
+        MeasureContent.text = text;
+        var shadowRect = new Rect(bounds.x + 1f, bounds.y + 1f, bounds.width, bounds.height);
+        style.normal.textColor = ShadowInk;
+        style.Draw(shadowRect, MeasureContent, false, false, false, false);
+        style.normal.textColor = ink;
+        style.Draw(bounds, MeasureContent, false, false, false, false);
     }
 }

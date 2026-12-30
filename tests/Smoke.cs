@@ -253,6 +253,9 @@ internal static class Smoke
         Expect(nativeFull.HasValue && nativeFull.Value.PrimaryText == "≥100%" && nativeFull.Value.CompactText == "100%",
             "native 100% condition falls back to 100% when tight");
 
+        Expect(!NeiBridge.HandlesIngredient(new object()) && !NeiBridge.HandlesIngredient(null),
+            "NeiBridge leaves native and other mods' NEI ingredients untouched");
+
         foreach (float size in new[] { 22f, 28.6f, 32f })
         {
             var slot = new UnityEngine.Rect(10f, 20f, size, size);
@@ -362,6 +365,10 @@ internal static class Smoke
             var costMethod = inputs[0].GetType().GetMethod("ConditionCost", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
             double wear = (double)costMethod.Invoke(inputs[0], new object[] { null });
             Expect(Math.Abs(wear - 0.2) < 1e-6, "NEI ConditionCost reflects 20% durability cost instead of 60% minimum");
+            var nativeNei = bagRecipes.Single(r => !PropStr(r, "Name").Contains("纤维编包"));
+            var nativeInputs = ((System.Collections.IEnumerable)nativeNei.GetType().GetProperty("Inputs").GetValue(nativeNei)).Cast<object>().ToArray();
+            Expect(NeiBridge.HandlesIngredient(inputs[0]) && !NeiBridge.HandlesIngredient(nativeInputs[0]),
+                "NeiBridge targets only this mod's durability-managed ingredients, leaving native ingredients untouched");
 
             var edit = nativeEntry.Snapshot();
             edit.RecipeName = "旧绳改包";

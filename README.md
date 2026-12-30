@@ -1,4 +1,4 @@
-# 物品与配方 · Modify Item Attributes 1.7.0
+# 物品与配方 · Modify Item Attributes 1.7.1
 
 适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将构建产物中的整个 `ModifyItemAttributes/` 文件夹（含 `ModifyItemAttributes.dll`、`Lang/`、`resourcepacks/`）放入 `BepInEx/plugins/`，完全退出并重新启动游戏。
 
@@ -80,7 +80,7 @@
 可选适配本机 [Not Enough Items](<../NotEnoughItems>)（已核对 0.11.4）；未安装 NEI 时不影响任何原有功能。
 
 - 通过游戏原生配方表与 NEI 配方查询互通：本 Mod 新增、修改、恢复及同产物多配方均可被 NEI 的产物查询和用途查询检索到，自定义配方名与材料耐久消耗比例同步反映在 NEI 中。
-- 针对 NEI 配方槽位的条件与耐久显示做了紧凑高对比徽章优化：条件与消耗百分比置于槽位右上角深色徽章内，不裁切、不与左上角图标或左下角「工具」标识重叠；按耐久消耗的材料显示 `-X%`（如 `-10%`）并在悬停提示中说明具体最大耐久消耗比例，不再误标「工具／不消耗」。
+- 仅对本 Mod 管理的耐久材料调整 NEI 槽位文字与悬停提示（无底框、无边框，使用 1px 阴影保证清晰不裁切，不与左上角图标或左下角「工具」标识重叠）；原生及其他 Mod 的 NEI 槽位保持原样。按耐久消耗的材料显示 `-X%`（如 `-10%`）并在悬停提示中说明具体最大耐久消耗比例，不再误标「工具／不消耗」。
 - 已删除（`disabled: true`）配方和无配方占位文件不会进入 NEI 查询结果。
 - 编辑器保存、热重载及联机房主快照同步后会自动触发 NEI 目录刷新。
 
