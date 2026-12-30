@@ -12,10 +12,11 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.5.1")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.6.0")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("CasualtiesMP", BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency(NeiBridge.Guid, BepInDependency.DependencyFlags.SoftDependency)]
 [HarmonyPatch]
 public sealed class Plugin : BaseUnityPlugin
 {
@@ -59,6 +60,7 @@ public sealed class Plugin : BaseUnityPlugin
         };
         editor.Failed = ex => Logger.LogError("配置保存失败：" + ex);
         harmony.PatchAll(typeof(Plugin));
+        NeiBridge.Install(harmony, IsDeleted, Logger.LogWarning);
         // HarmonyX can run other prefixes even when the original method is skipped.
         // Together submits from its own prefix, so guard its actual click handler as well.
         var commit = AccessTools.TypeByName("Together.CraftCommit");
@@ -129,6 +131,7 @@ public sealed class Plugin : BaseUnityPlugin
             Logger.LogInfo($"已扫描 {recipes.Entries.Count} 条配方。");
         }
         catch (Exception ex) { Logger.LogError("配置加载失败：" + ex); }
+        NeiBridge.Invalidate();
     }
 
     private void CheckForNewItems()
@@ -152,6 +155,7 @@ public sealed class Plugin : BaseUnityPlugin
         {
             editor.Refreshed("", reordered ? "已更新配方顺序。" : "已检查新增物品与配方。", false);
             sync.Modified(Time.realtimeSinceStartup);
+            NeiBridge.Invalidate();
         }
         if (known.Count != Item.GlobalItems.Count)
             foreach (var key in known.Keys.Where(id => !Item.GlobalItems.ContainsKey(id)).ToArray()) known.Remove(key);
@@ -159,6 +163,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void RefreshCrafting()
     {
+        NeiBridge.Invalidate();
         try
         {
             if (Recipes.recipes != null && recipes?.Entries.Count == Recipes.recipes.Count) recipeCount = Recipes.recipes.Count;
@@ -219,6 +224,7 @@ public sealed class Plugin : BaseUnityPlugin
                         recipes.BindRemote(Recipes.recipes);
                         recipeCount = Recipes.recipes.Count;
                         sync.Modified(Time.realtimeSinceStartup);
+                        NeiBridge.Invalidate();
                     }
                 }
                 return;
@@ -352,6 +358,8 @@ public sealed class Plugin : BaseUnityPlugin
         togetherValidation = false;
         claimCondition = null;
         sync?.Restore();
+        NeiBridge.Invalidate();
+        NeiBridge.Reset();
         editor.Dispose();
         instance = null;
     }
