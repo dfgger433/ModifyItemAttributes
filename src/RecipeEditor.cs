@@ -23,6 +23,7 @@ internal sealed partial class RecipeEditor : IDisposable
     private RecipeCatalog catalog;
     private RecipeEntry selected;
     private RecipeRow draft;
+    private bool nameFirst;
     private Vector2 listScroll, materialScroll;
     private string query = "", message = "";
     private bool error, dirty, confirm;
@@ -172,6 +173,8 @@ internal sealed partial class RecipeEditor : IDisposable
         creating = confirmDelete = false;
         variants = entry == null ? Array.Empty<RecipeEntry>() : RecipeBrowser.Variants(catalog, entry);
         draft = entry?.Target == null ? null : entry.Snapshot();
+        // Keep the field binding stable while typing, even when clearing the final character.
+        nameFirst = entry?.RecipeName != null;
         attributeDraft = attributePage && entry != null ? Attributes.Draft(entry.ResultId) : null;
         numbers.Clear();
         materialScroll = Vector2.zero;
@@ -287,10 +290,11 @@ internal sealed partial class RecipeEditor : IDisposable
             if (current || rect.Contains(Event.current.mousePosition)) Fill(rect, Ground);
             if (current) Fill(new Rect(0, y, 4, 53), Lilac);
             Label(18, y, 241, row.Label, Ink);
-            var entry = row.Choices[0];
+            var entry = current ? selected : row.Choices[0];
             string count = row.Count == 0 ? "暂无配方" : $"{row.Count} 种{(entry.Liquid ? "液体" : "")}配方";
-            Label(18, y + 24, 241, attributePage ? entry.ResultId : count + "   ·   " + entry.ResultId, Blue, caption);
-            if (GUI.Button(rect, GUIContent.none, GUIStyle.none) && (!current || (query.Length != 0 && selected != entry)) && CanLeave()) Choose(entry);
+            Label(18, y + 24, 241, attributePage ? entry.ResultId : count + "   ·   " + entry.InputLabel, Blue, caption);
+            var match = row.Choices[0];
+            if (GUI.Button(rect, GUIContent.none, GUIStyle.none) && (!current || (query.Length != 0 && selected != match)) && CanLeave()) Choose(match);
         }
         GUI.EndScrollView();
     }
@@ -305,7 +309,7 @@ internal sealed partial class RecipeEditor : IDisposable
 
     private void DrawVariantBar()
     {
-        if (creating) { Label(335, 16, 480, "新增配方   /   " + selected.ResultId, Lilac); return; }
+        if (creating) { Label(335, 16, 480, "新增配方   /   " + selected.InputLabel, Lilac); return; }
         int pos = Array.IndexOf(variants, selected);
         if (variants.Length > 1 && pos >= 0)
         {
@@ -315,7 +319,7 @@ internal sealed partial class RecipeEditor : IDisposable
         if (selected.Target != null)
         {
             Label(371, 16, 105, $"配方 {Array.IndexOf(variants, selected) + 1}/{variants.Length}", Ink, caption);
-            Label(521, 16, 159, selected.Disabled ? "已删除" : selected.Custom ? "自定义" : selected.Original.Mod, Blue, caption);
+            Label(521, 16, 159, selected.Disabled ? "已删除" : selected.RecipeName ?? (selected.Custom ? "自定义" : selected.Original.Mod), Blue, caption);
         }
         if (!removed && Button(683, 14, 137, "+ 新增配方", Lilac) && CanLeave())
         {
@@ -364,12 +368,12 @@ internal sealed partial class RecipeEditor : IDisposable
     {
         bool enabled = GUI.enabled;
         GUI.enabled = enabled && !removed;
-        Label(335, 62, 270, "产物 ID", Blue);
+        Label(335, 62, 270, nameFirst ? "配方名" : "产物 ID", nameFirst ? Lilac : Blue);
         Label(611, 62, 90, "数量", Blue);
         Label(705, 62, 149, draft.IsLiquid ? "体积 (mL)" : "状态 (0–1)", Blue);
         Label(859, 62, 85, "智力", Blue);
-        if (creating || selected.Custom) Label(335, 94, 266, draft.ResultId, Ink);
-        else draft.ResultId = Field(335, 94, 266, draft.ResultId);
+        if (nameFirst) draft.RecipeName = Field(335, 94, 266, draft.RecipeName);
+        else DrawResultId(335, 94, 266);
         Number(611, 94, 85, "count", draft.Amount);
         Number(705, 94, 144, "condition", draft.ResultCondition);
         Number(859, 94, 85, "int", draft.Intelligence);
@@ -380,8 +384,17 @@ internal sealed partial class RecipeEditor : IDisposable
         Toggle(566, 137, 110, "维修", ref draft.IsRepair);
         Toggle(685, 137, 164, "特殊已知", ref draft.SpecialKnown);
         Toggle(859, 137, 201, "保留产物内液体", ref draft.DontDrainResultLiquid);
-        Label(335, 184, 79, "配方名", Lilac);
-        draft.RecipeName = Field(414, 184, 492, draft.RecipeName);
+        if (nameFirst)
+        {
+            Label(335, 184, 79, creating || selected.Custom ? "产物" : "产物 ID", Blue);
+            if (creating || selected.Custom) Label(414, 184, 492, selected.Title, Ink);
+            else DrawResultId(414, 184, 492);
+        }
+        else
+        {
+            Label(335, 184, 79, "配方名", Lilac);
+            draft.RecipeName = Field(414, 184, 492, draft.RecipeName);
+        }
         if (Button(918, 184, 142, "+  添加材料", Blue))
         {
             draft.Ingredients.Add(new MaterialRow { ItemId = "", MinimumCondition = 1, DestroyItem = true });
@@ -406,11 +419,18 @@ internal sealed partial class RecipeEditor : IDisposable
         {
             Choose(selected);
             draft = Newtonsoft.Json.JsonConvert.DeserializeObject<RecipeRow>(Newtonsoft.Json.JsonConvert.SerializeObject(selected.Original));
+            nameFirst = !string.IsNullOrWhiteSpace(draft.RecipeName);
             draft.Disabled = false;
             dirty = true;
         }
         if (!creating && Button(636, 635, 150, confirmDelete ? "确认删除" : "删除此配方", Warning)) { ChangeDeletion(); return; }
         if (Button(868, 635, 192, creating ? "保存新配方" : "保存并应用", Lilac)) Save();
+    }
+
+    private void DrawResultId(float x, float y, float width)
+    {
+        if (creating || selected.Custom) Label(x, y, width, draft.ResultId, Ink);
+        else draft.ResultId = Field(x, y, width, draft.ResultId);
     }
 
     private void Toggle(float x, float y, float w, string label, ref bool value)

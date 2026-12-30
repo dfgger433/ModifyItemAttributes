@@ -163,6 +163,8 @@ internal sealed class RecipeEntry
     internal string Identity => Custom ? Key : Original.NetworkKey();
     internal string ResultId => Product?.Id ?? Target.result.id;
     internal bool Liquid => Target?.result.isLiquid == true;
+    internal string RecipeName => Target == null ? null : CraftRules.Name(Target);
+    internal string InputLabel => RecipeName ?? ResultId;
     internal RecipeRow Snapshot()
     {
         var row = RecipeRow.Capture(Target, Original.ModId, Original.Mod);
@@ -175,7 +177,7 @@ internal sealed class RecipeEntry
         string Label(string id) => id != null && Item.GlobalItems.TryGetValue(id, out var info) ? info?.fullName ?? id : id;
         var id = Target.result.id;
         Title = (Target.result.isLiquid ? id : Label(id)) + "  ×" + Target.result.amount;
-        Search = string.Join(" ", Title, id, CraftRules.Name(Target), Original.Mod, Original.ModId, Target.category.ToString(),
+        Search = string.Join(" ", Title, id, RecipeName, Original.Mod, Original.ModId, Target.category.ToString(),
             string.Join(" ", Target.items.Select(i => i.specific ? i.specificId + " " + Label(i.specificId) : i.quality?.id)));
     }
 }
@@ -287,6 +289,7 @@ internal sealed class RecipeCatalog
                 custom.Remove(stale);
             foreach (var entry in next.Where(e => e.Custom)) custom[entry.Key] = entry;
             SetOrder(next);
+            foreach (var entry in next) entry.UpdateLabel();
         };
     }
 

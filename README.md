@@ -1,4 +1,4 @@
-# 物品与配方 · Modify Item Attributes 1.5.0
+# 物品与配方 · Modify Item Attributes 1.5.1
 
 适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将 `ModifyItemAttributes.dll` 放入 `BepInEx/plugins/ModifyItemAttributes/`，完全退出并重新启动游戏。
 
@@ -31,6 +31,8 @@
 3. 「删除此配方」需要再次确认。删除后不再显示在制作列表，也不能制作。点击列表上方「已删除」可逐条恢复。为防止存档中的配方序号错位，删除会保留原记录并设置 `disabled: true`，请不要直接移除 JSON 中的记录。
 
 新增配方保存在所选配方（或占位物品）的 JSON 中，键名以 `custom:` 开头。请保留每条独立的键名。可给同一产物的不同做法分别填写「配方名」(`recipeName`)，游戏制作列表会同时显示自定义名称和原产物名称，留空则恢复原名。用「上移」「下移」调整材料行顺序。
+
+同一物品有多种做法时，点击物品优先打开已命名的配方。已命名的做法在首个输入栏直接显示配方名，修改名称不会改变产物 ID；清空并保存后恢复原来的产物 ID 显示。搜索材料时优先打开命中的做法。
 
 ### 材料耐久
 

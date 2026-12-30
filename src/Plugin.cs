@@ -12,7 +12,7 @@ using UnityEngine;
 namespace ModifyItemAttributes;
 
 /// <summary>在世界注册完成后加载物品与配方目录，并提供本地背包调试入口。</summary>
-[BepInPlugin(Id, "Modify Item Attributes", "1.5.0")]
+[BepInPlugin(Id, "Modify Item Attributes", "1.5.1")]
 [BepInDependency(CUCoreLibPlugin.GUID, "1.2.1")]
 [BepInDependency(OtherConfig, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("CasualtiesMP", BepInDependency.DependencyFlags.SoftDependency)]

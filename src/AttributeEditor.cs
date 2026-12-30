@@ -16,7 +16,7 @@ internal sealed partial class RecipeEditor
         attributePage = attributes;
         removed = false;
         var previous = selected;
-        Choose(previous == null || previous.Liquid ? null :
+        Choose(previous == null || previous.Liquid ? null : catalog.Display.Contains(previous) ? previous :
             catalog.Display.FirstOrDefault(e => !e.Liquid && e.ResultId == previous.ResultId));
         Filter();
         listScroll = Vector2.zero;

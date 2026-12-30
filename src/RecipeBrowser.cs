@@ -63,7 +63,8 @@ internal sealed class RecipeBrowser
             if (!open) continue;
             foreach (var product in products)
             {
-                var choices = product.OrderByDescending(e => !whole && Matches(e.Search)).ToArray();
+                var choices = product.OrderByDescending(e => !whole && Matches(e.Search))
+                    .ThenByDescending(e => !attributes && e.RecipeName != null).ToArray();
                 var first = choices[0];
                 string label = first.ResultId;
                 if (!first.Liquid && Item.GlobalItems.TryGetValue(first.ResultId, out var info)) label = info?.fullName ?? first.ResultId;

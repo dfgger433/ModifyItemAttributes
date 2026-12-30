@@ -135,6 +135,10 @@ internal static class Smoke
         JsonConvert.DeserializeObject<RoomState>(encoded).Apply(defs, catalog);
         Expect(Recipes.recipes.Count == recipeCount && JsonConvert.SerializeObject(RoomState.Capture(defs, catalog, "full-test", 1)) == encoded,
             "complete installed data round-trips without adding placeholder recipes");
+        var named = allRows.Select((row, index) => (row, index)).Where(x => !string.IsNullOrWhiteSpace(x.row.RecipeName)).ToList();
+        Expect(named.All(x => catalog.Entries[x.index].InputLabel == x.row.RecipeName.Trim() &&
+            catalog.Entries[x.index].Snapshot().RecipeName == x.row.RecipeName.Trim()),
+            $"installed named variants retain their exact input text after snapshot replay: {named.Count}");
     }
 
     private static void Migrate(string dir)
@@ -405,6 +409,19 @@ internal static class Smoke
             "one product row for three recipes in expanded mod");
         browser.Build(catalog, "纤维", false);
         Expect(browser.Rows.Single(r => r.Label == "背包").Choices[0] == first, "ingredient search focuses matching recipe");
+        var named = second.Snapshot();
+        named.RecipeName = "测试";
+        catalog.Save(second, named);
+        browser.Build(catalog, "", false);
+        var preferred = browser.Rows.Single(r => r.Label == "背包").Choices[0];
+        Expect(preferred == second && preferred.InputLabel == "测试" && preferred.Snapshot().RecipeName == "测试" && preferred.ResultId == "bag",
+            "named sibling opens first and input uses name rather than product ID or internal key");
+        Expect(native.InputLabel == "bag" && first.InputLabel == "bag", "unnamed siblings keep their original fallback");
+        browser.Build(catalog, "绳子", false);
+        Expect(browser.Rows.Single(r => r.Label == "背包").Choices[0] == native, "specific ingredient search outranks unrelated named sibling");
+        named.RecipeName = "  ";
+        catalog.Save(second, named);
+        Expect(second.InputLabel == "bag" && second.Snapshot().RecipeName == null && second.ResultId == "bag", "clearing name restores ID without changing product");
         browser.Build(catalog, "示例模组", false);
         Expect(browser.Rows.Count == 2 && browser.Rows[1].Label == "新工具", "search opens matching mod");
         browser.Toggle("示例模组");
@@ -427,10 +444,13 @@ internal static class Smoke
         catalog.SetDeleted(kit, false);
         var data = JObject.Parse(File.ReadAllText(native.Path));
         data[second.Key]["amount"] = 7;
+        data[second.Key]["recipeName"] = "重载做法";
         File.WriteAllText(native.Path, data.ToString());
         catalog.Refresh(native.Path);
         catalog.Refresh(native.Path);
         Expect(catalog.Entries.Count == 4 && first.Disabled && second.Target.result.amount == 7, "hot reload updates one variant without duplication");
+        Expect(second.InputLabel == "重载做法" && second.Snapshot().RecipeName == "重载做法" && native.InputLabel == "bag",
+            "hot reload changes only the named input");
         data[first.Key]["amount"] = -1;
         data[second.Key]["amount"] = 99;
         File.WriteAllText(native.Path, data.ToString());
@@ -450,6 +470,8 @@ internal static class Smoke
         packet.Apply(defs, client);
         Expect(client.Entries.Count == 4 && client.Entries[1].Disabled && Recipes.recipes[2].result.amount == 7 &&
             client.Entries[3].Key == kit.Key, "late join and replay keep distinct IDs and deletion state");
+        Expect(client.Entries[2].InputLabel == "重载做法" && client.Entries[2].Search.Contains("重载做法") &&
+            client.Entries[2].Snapshot().RecipeName == "重载做法", "late client receives refreshed name for display, input and search");
         packet.Recipes[1].Disabled = false;
         packet.Recipes[2].Amount = 8;
         packet.Apply(defs, client);
