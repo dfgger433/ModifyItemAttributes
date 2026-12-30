@@ -66,9 +66,9 @@ internal readonly struct NeiSlotRegions
         float topHeight = Math.Min(10f, Math.Max(0f, innerH * (hasAmount ? 0.40f : 0.42f)));
         float toggleWidth = hasToggle ? Math.Min(8f, topWidth * 0.28f) : 0f;
         float toggleGap = hasToggle && toggleWidth > 0f ? 1f : 0f;
-        TopToggle = new Rect(left, innerY, toggleWidth, topHeight);
-        float condLeft = left + toggleWidth + toggleGap;
-        TopCondition = new Rect(condLeft, innerY, Math.Max(0f, right - condLeft), topHeight);
+        // Place condition label at top-left like NEI's default, and optional toggle at top-right.
+        TopCondition = new Rect(left, innerY, Math.Max(0f, topWidth - toggleWidth - toggleGap), topHeight);
+        TopToggle = new Rect(right - toggleWidth, innerY, toggleWidth, topHeight);
 
         float remainingY = innerY + topHeight + 1f;
         float remainingH = Math.Max(0f, innerY + innerH - remainingY);

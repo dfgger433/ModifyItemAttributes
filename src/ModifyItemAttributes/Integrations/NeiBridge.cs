@@ -12,10 +12,9 @@ internal static class NeiBridge
 {
     internal const string Guid = "casualtiesunknown.notenoughitems";
     private static readonly ConditionalWeakTable<object, CraftRules> IngredientRules = new();
-    private static readonly Color32 ConditionInk = new(244, 247, 250, 255);
-    private static readonly Color32 CostInk = new(255, 214, 146, 255);
-    private static readonly Color32 CornerInk = new(184, 220, 255, 255);
-    private static readonly Color32 ShadowInk = new(20, 20, 32, 235);
+    // Match NEI's default OverlayInk (0xF4F2FB) and Shadow (0x191827).
+    private static readonly Color32 OverlayInk = new(0xF4, 0xF2, 0xFB, 255);
+    private static readonly Color32 ShadowInk = new(0x19, 0x18, 0x27, 255);
     private static Func<Recipe, bool> isDeleted;
     private static PropertyInfo sharedCatalog, recipeInputs, ingredientMinCondition, quantityLiquid;
     private static MethodInfo invalidateCatalog, inputCaption, slotAmountMethod;
@@ -209,11 +208,11 @@ internal static class NeiBridge
 
         var regions = new NeiSlotRegions(__0, hasAmount, amountIsLiquid, hasCorner, hasToggle, __6, hasAlert);
         if (hasToggle)
-            DrawTextBadge(regions.TopToggle, __5, __5, ConditionInk, alignRight: false);
+            DrawTextBadge(regions.TopToggle, __5, __5, OverlayInk, alignRight: true);
         DrawTextBadge(regions.TopCondition, spec.Value.PrimaryText, spec.Value.CompactText,
-            spec.Value.IsDurabilityCost ? CostInk : ConditionInk, alignRight: true);
+            OverlayInk, alignRight: false);
         if (hasCorner && regions.BottomCorner.width > 1f)
-            DrawTextBadge(regions.BottomCorner, corner, corner, CornerInk, alignRight: false);
+            DrawTextBadge(regions.BottomCorner, corner, corner, OverlayInk, alignRight: false);
         if (hasAmount && slotAmountMethod != null)
         {
             try { slotAmountMethod.Invoke(null, new[] { (object)regions.AmountSlot, __2 }); } catch { }

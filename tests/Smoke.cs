@@ -262,9 +262,9 @@ internal static class Smoke
             var regions = new NeiSlotRegions(slot, hasAmount: false, amountIsLiquid: false, hasCorner: true, hasToggle: true, hasWarning: false, hasAlert: false);
             bool insideTop = regions.TopCondition.xMin >= slot.xMin + 1f && regions.TopCondition.xMax <= slot.xMax - 1f &&
                              regions.TopCondition.yMin >= slot.yMin + 1f && regions.TopCondition.yMax <= slot.yMax - 1f;
-            bool noHorizontalCollision = regions.TopToggle.xMax <= regions.TopCondition.xMin;
+            bool noHorizontalCollision = regions.TopCondition.xMax <= regions.TopToggle.xMin;
             bool noVerticalCollision = regions.BottomCorner.yMin >= regions.TopCondition.yMax;
-            var pill = NeiSlotRegions.FitPill(regions.TopCondition, new UnityEngine.Vector2(16f, 7f), alignRight: true);
+            var pill = NeiSlotRegions.FitPill(regions.TopCondition, new UnityEngine.Vector2(16f, 7f), alignRight: false);
             bool pillInside = pill.xMin >= regions.TopCondition.xMin && pill.xMax <= regions.TopCondition.xMax &&
                               pill.yMin >= regions.TopCondition.yMin && pill.yMax <= regions.TopCondition.yMax;
             if (!insideTop || !noHorizontalCollision || !noVerticalCollision || !pillInside)
