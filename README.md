@@ -1,4 +1,4 @@
-# 物品与配方 · Modify Item Attributes 1.5.1
+# 物品与配方 · Modify Item Attributes 1.6.0
 
 适用环境：Casualties Unknown、BepInEx 5、[CUCoreLib](https://github.com/jimmyking9999999/CUCoreLib) 1.2.1。将 `ModifyItemAttributes.dll` 放入 `BepInEx/plugins/ModifyItemAttributes/`，完全退出并重新启动游戏。
 
@@ -74,6 +74,14 @@
 - 房主同步配方名、耐久要求、耐久消耗、材料、产物及配方增删和顺序。客户端按原始配方标识匹配并采用房主顺序；房主按自己的材料实例和当前规则重新校验，耐久不足时在生成产物前拒绝。消耗后的状态沿 Together 的制作回执同步。
 - 未连接、未收到快照、协议或物品组件不匹配、基础配方缺失时，安装本插件的客户端会提示并暂停制作。请核对双方版本、依赖和 Mod。插件不能强制未安装它的玩家同步，也不会自动安装缺失的 Mod。
 - 联机验收：两端使用不同的本地重量和产量，加入后核对房主值并实际制作；在房主侧保存后重新检查，再让新玩家加入；断开后确认本地 JSON 未被覆盖。离线测试会模拟该消息流程，但不能替代真实双机联调。
+
+## Not Enough Items (NEI) 兼容
+
+可选适配本机 [Not Enough Items](<../NotEnoughItems>)（已核对 0.11.4）；未安装 NEI 时不影响任何原有功能。
+
+- 通过游戏原生配方表与 NEI 配方查询互通：本 Mod 新增、修改、恢复及同产物多配方均可被 NEI 的产物查询和用途查询检索到，自定义配方名与材料耐久消耗比例同步反映在 NEI 中。
+- 已删除（`disabled: true`）配方和无配方占位文件不会进入 NEI 查询结果。
+- 编辑器保存、热重载及联机房主快照同步后会自动触发 NEI 目录刷新。
 
 ## 恢复与验证
 

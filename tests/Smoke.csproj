@@ -13,8 +13,10 @@
     <Compile Include="..\src\TogetherSync.cs" />
     <Compile Include="..\src\RecipeBrowser.cs" />
     <Compile Include="..\src\CraftRules.cs" />
+    <Compile Include="..\src\NeiBridge.cs" />
     <Compile Include="..\src\JsonCatalog.cs;..\src\RecipeCatalog.cs;..\src\ItemCatalog.cs;..\src\ModSettings.cs" />
-    <Reference Include="$(Bep)\core\BepInEx.dll;$(Bep)\core\0Harmony.dll;$(Bep)\plugins\CUCoreLib.dll" />
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" />
+    <Reference Include="$(Bep)\core\BepInEx.dll;$(Bep)\plugins\CUCoreLib.dll" />
     <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\Newtonsoft.Json.dll;$(Managed)\UnityEngine.dll;$(Managed)\UnityEngine.CoreModule.dll" />
   </ItemGroup>
 </Project>

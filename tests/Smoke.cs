@@ -186,8 +186,147 @@ internal static class Smoke
         AttributePageTest(Path.Combine(dir, "attribute-page"));
         MultipleVariants(Path.Combine(dir, "variants"));
         RoomTest();
+        NeiCompatibilityTest(Path.Combine(dir, "nei"));
         Console.WriteLine($"{passed} checks passed");
     }
+
+    private static void NeiCompatibilityTest(string root)
+    {
+        var warnings = new List<string>();
+        var harmony = new HarmonyLib.Harmony("smoke.nei.compat");
+        NeiBridge.Install(harmony, _ => false, warnings.Add);
+        Expect(!NeiBridge.Installed && warnings.Count == 0, "without NEI loaded, NeiBridge stays inactive with zero warnings");
+        NeiBridge.Invalidate();
+
+        string gameDir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "..", "..", ".."));
+        string neiDll = Path.Combine(gameDir, "BepInEx", "plugins", "NotEnoughItems", "NotEnoughItems.dll");
+        if (!File.Exists(neiDll)) throw new FileNotFoundException("Expected installed NEI assembly for compatibility check", neiDll);
+        var neiAssembly = System.Reflection.Assembly.LoadFrom(neiDll);
+        Expect(neiAssembly != null, "loaded installed NotEnoughItems.dll dynamically");
+
+        var errors = new List<string>();
+        var tree = new ConfigTree(root, errors.Add);
+        Locale.currentLang = new Language
+        {
+            main = new Dictionary<string, string>
+            {
+                ["bag"] = "背包", ["rope"] = "绳子", ["fiber"] = "纤维", ["tool"] = "工具", ["inert"] = "无配方石"
+            },
+            other = new Dictionary<string, string>()
+        };
+        Item.GlobalItems = new Dictionary<string, ItemInfo>
+        {
+            ["bag"] = new ItemInfo { fullName = "背包" },
+            ["rope"] = new ItemInfo { fullName = "绳子" },
+            ["fiber"] = new ItemInfo { fullName = "纤维" },
+            ["tool"] = new ItemInfo { fullName = "工具" },
+            ["inert"] = new ItemInfo { fullName = "无配方石" }
+        };
+        Liquids.Registry = new Dictionary<string, LiquidType>();
+        foreach (var pair in Item.GlobalItems)
+        {
+            var row = ItemRow.Capture(pair.Key, pair.Value, null, pair.Key, null);
+            var file = new JsonCatalog<ItemRow>(tree.ItemPath(row), row.Id);
+            file.GetOrAdd(row.Id, row);
+            file.SaveIfChanged();
+        }
+        var nativeRecipe = new Recipe
+        {
+            index = 0,
+            items = new List<RecipeItem> { new RecipeItem(.5f) { specific = true, specificId = "rope" } },
+            result = new RecipeResult { id = "bag" }
+        };
+        Recipes.recipes = new List<Recipe> { nativeRecipe };
+        var catalog = new RecipeCatalog(tree);
+        catalog.Load(Recipes.recipes, errors.Add);
+        Expect(errors.Count == 0, "NEI fixture initialized cleanly");
+
+        var simpleNameMethod = HarmonyLib.AccessTools.PropertyGetter(typeof(Recipe), "simpleName");
+        var namePatch = typeof(Smoke).GetMethod(nameof(ApplyNameForNeiTest), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        harmony.Patch(simpleNameMethod, postfix: new HarmonyLib.HarmonyMethod(namePatch));
+        NeiBridge.Install(harmony, catalog.IsDisabled, warnings.Add);
+        Expect(NeiBridge.Installed && warnings.Count == 0, "NeiBridge binds to installed NotEnoughItems without warnings: " + string.Join("; ", warnings));
+
+        try
+        {
+            var catalogType = neiAssembly.GetType("NotEnoughItems.Catalog", true);
+            var shared = catalogType.GetProperty("Shared").GetValue(null);
+            var revProp = catalogType.GetProperty("Revision");
+            var producing = catalogType.GetMethod("GetRecipesProducing", new[] { typeof(string) });
+            var usingMethod = catalogType.GetMethod("GetRecipesUsing", new[] { typeof(string) });
+            var allRecipesProp = catalogType.GetProperty("Recipes");
+
+            object[] Producing(string id) => ((System.Collections.IEnumerable)producing.Invoke(shared, new object[] { id })).Cast<object>().ToArray();
+            object[] Using(string id) => ((System.Collections.IEnumerable)usingMethod.Invoke(shared, new object[] { id })).Cast<object>().ToArray();
+            string PropStr(object obj, string name) => (string)obj.GetType().GetProperty(name).GetValue(obj);
+
+            NeiBridge.Invalidate();
+            Expect(Producing("item:inert").Length == 0, "placeholder JSON item has zero recipes in NEI");
+            Expect(Producing("item:bag").Length == 1 && Using("item:rope").Length == 1, "NEI indexes initial native recipe");
+
+            var nativeEntry = catalog.Entries.Single();
+            var secondDraft = catalog.NewDraft(nativeEntry);
+            secondDraft.RecipeName = "纤维编包";
+            secondDraft.Ingredients[0].ItemId = "fiber";
+            secondDraft.Ingredients[0].DurabilityRequiredPercent = 60;
+            secondDraft.Ingredients[0].DurabilityCostPercent = 20;
+            var second = catalog.Add(nativeEntry, secondDraft);
+            int revBefore = (int)revProp.GetValue(shared);
+            NeiBridge.Invalidate();
+            var bagRecipes = Producing("item:bag");
+            int revAfter = (int)revProp.GetValue(shared);
+            Expect(revAfter > revBefore && bagRecipes.Length == 2 && Using("item:fiber").Length == 1,
+                "NEI refreshes and lists multiple recipes for the same product");
+            var addedNei = bagRecipes.Single(r => PropStr(r, "Name").Contains("纤维编包"));
+            var inputs = ((System.Collections.IEnumerable)addedNei.GetType().GetProperty("Inputs").GetValue(addedNei)).Cast<object>().ToArray();
+            var costMethod = inputs[0].GetType().GetMethod("ConditionCost", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            double wear = (double)costMethod.Invoke(inputs[0], new object[] { null });
+            Expect(Math.Abs(wear - 0.2) < 1e-6, "NEI ConditionCost reflects 20% durability cost instead of 60% minimum");
+
+            var edit = nativeEntry.Snapshot();
+            edit.RecipeName = "旧绳改包";
+            edit.Ingredients[0].ItemId = "tool";
+            catalog.Save(nativeEntry, edit);
+            NeiBridge.Invalidate();
+            Expect(Using("item:rope").Length == 0 && Using("item:tool").Length == 1 &&
+                Producing("item:bag").Any(r => PropStr(r, "Name").Contains("旧绳改包")),
+                "in-place recipe edit updates NEI ingredient index and recipe name without count change");
+
+            catalog.SetDeleted(second, true);
+            NeiBridge.Invalidate();
+            Expect(Producing("item:bag").Length == 1 && Using("item:fiber").Length == 0,
+                "deleted recipe is hidden from NEI producing and usage queries");
+
+            catalog.SetDeleted(second, false);
+            NeiBridge.Invalidate();
+            Expect(Producing("item:bag").Length == 2 && Using("item:fiber").Length == 1,
+                "restored recipe returns to NEI queries");
+
+            var disk = JObject.Parse(File.ReadAllText(nativeEntry.Path));
+            disk[second.Key]["recipeName"] = "热重载做法";
+            File.WriteAllText(nativeEntry.Path, disk.ToString());
+            catalog.Refresh(nativeEntry.Path);
+            NeiBridge.Invalidate();
+            Expect(Producing("item:bag").Any(r => PropStr(r, "Name").Contains("热重载做法")),
+                "hot reload updates NEI display name after invalidation");
+
+            var inertSlot = catalog.Display.Single(e => e.ResultId == "inert");
+            var inertDraft = catalog.NewDraft(inertSlot);
+            inertDraft.Ingredients[0].ItemId = "rope";
+            catalog.Add(inertSlot, inertDraft);
+            NeiBridge.Invalidate();
+            Expect(Producing("item:inert").Length == 1 && Using("item:rope").Length == 1,
+                "first recipe added from placeholder appears in NEI");
+        }
+        finally
+        {
+            harmony.UnpatchAll(harmony.Id);
+            NeiBridge.Reset();
+        }
+    }
+
+    private static void ApplyNameForNeiTest(Recipe __instance, ref string __result) =>
+        __result = CraftRules.DisplayName(__instance, __result);
 
     private static void EnglishFolders(string root)
     {
